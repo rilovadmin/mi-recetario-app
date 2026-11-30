@@ -17,16 +17,23 @@ import HistoryView from './components/HistoryView';
 const PLAN_KEY = 'recetario_weekend_v1';
 const PLAN_FILE = 'plan_semanal.json';
 
+function toPlainObject(val) {
+  return val && typeof val === 'object' && !Array.isArray(val) ? val : {};
+}
+
 function parsePlanState(raw) {
   const currentCycle = getSaturdayCycleStart();
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { weekStart: currentCycle, slots: {} };
   }
   if ('weekStart' in raw && 'slots' in raw) {
-    return { weekStart: raw.weekStart, slots: raw.slots || {} };
+    const validWeek =
+      typeof raw.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.weekStart)
+        ? raw.weekStart
+        : currentCycle;
+    return { weekStart: validWeek, slots: toPlainObject(raw.slots) };
   }
-  // Migración desde formato antiguo
-  return { weekStart: currentCycle, slots: raw };
+  return { weekStart: currentCycle, slots: toPlainObject(raw) };
 }
 
 export default function App() {
@@ -34,15 +41,19 @@ export default function App() {
   const [pantryItems, setPantryItems] = useState(() => pantryService.getAll());
   const [history, setHistory] = useState(() => historyService.getAll());
   const [planState, setPlanState] = useState(() => {
-    const saved = localStorage.getItem(PLAN_KEY);
-    const parsed = parsePlanState(saved ? JSON.parse(saved) : null);
-    const currentCycle = getSaturdayCycleStart();
-    if (parsed.weekStart !== currentCycle) {
-      const reset = { weekStart: currentCycle, slots: {} };
-      localStorage.setItem(PLAN_KEY, JSON.stringify(reset));
-      return reset;
+    try {
+      const saved = localStorage.getItem(PLAN_KEY);
+      const parsed = parsePlanState(saved ? JSON.parse(saved) : null);
+      const currentCycle = getSaturdayCycleStart();
+      if (parsed.weekStart !== currentCycle) {
+        const reset = { weekStart: currentCycle, slots: {} };
+        localStorage.setItem(PLAN_KEY, JSON.stringify(reset));
+        return reset;
+      }
+      return parsed;
+    } catch {
+      return { weekStart: getSaturdayCycleStart(), slots: {} };
     }
-    return parsed;
   });
 
   const [search, setSearch] = useState('');
@@ -74,7 +85,6 @@ export default function App() {
       const currentCycle = getSaturdayCycleStart();
       const parsedPlan = parsePlanState(remotePlan);
 
-      // Si ya llegó el sábado de una nueva semana, reinicia la pizarra una sola vez
       if (parsedPlan.weekStart !== currentCycle) {
         const freshPlan = { weekStart: currentCycle, slots: {} };
         localStorage.setItem(PLAN_KEY, JSON.stringify(freshPlan));
@@ -149,7 +159,7 @@ export default function App() {
   const handleUpdateSlots = async (updatedSlots) => {
     const nextPlanState = {
       weekStart: getSaturdayCycleStart(),
-      slots: updatedSlots
+      slots: toPlainObject(updatedSlots)
     };
     setPlanState(nextPlanState);
     localStorage.setItem(PLAN_KEY, JSON.stringify(nextPlanState));
@@ -321,7 +331,7 @@ export default function App() {
     const q = search.toLowerCase();
     const matchTitle = r.titulo.toLowerCase().includes(q);
     const matchTag = r.etiquetas?.some((t) => t.toLowerCase().includes(q));
-    const matchIng = r.ingredientes?.some((i) => i.nombre.toLowerCase().includes(q));
+    const matchIng = r.ingredientes?.some((i) => i.nombre?.toLowerCase().includes(q));
     return matchTitle || matchTag || matchIng;
   });
 
