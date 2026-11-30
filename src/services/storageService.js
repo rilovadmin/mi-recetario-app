@@ -55,16 +55,24 @@ export const storageService = {
     return recipes;
   },
 
-  updateRecipeStock(id, delta, cookedDate = null) {
+  updateRecipeStock(id, delta, cookedDate = null, removeCookedDate = null) {
     const recipes = this.getAll();
     const index = recipes.findIndex((r) => r.id === id);
     if (index < 0) return recipes;
 
     const current = recipes[index];
     const nextStock = Math.max(0, (current.raciones_disponibles || 0) + delta);
-    const nextHistory = cookedDate
-      ? [...(current.historial_cocinado || []), cookedDate]
-      : current.historial_cocinado || [];
+    let nextHistory = [...(current.historial_cocinado || [])];
+
+    if (removeCookedDate) {
+      const idxToRemove = nextHistory.lastIndexOf(removeCookedDate);
+      if (idxToRemove >= 0) nextHistory.splice(idxToRemove, 1);
+    }
+
+    if (cookedDate) {
+      nextHistory.push(cookedDate);
+      nextHistory.sort();
+    }
 
     recipes[index] = {
       ...current,

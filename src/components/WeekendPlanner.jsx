@@ -1,45 +1,30 @@
 import { useState, useEffect } from 'react';
 import {
   CalendarDays, ShoppingCart, Sparkles, RotateCcw, Check, Users,
-  Flame, Snowflake, PackagePlus, PackageCheck, ChevronDown, ChevronUp, Undo2, Plus, X
+  Flame, Snowflake, PackagePlus, PackageCheck, ChevronDown, ChevronUp, Undo2, Plus, X, History
 } from 'lucide-react';
 import { getRecommendedRecipes } from '../services/recommendationService';
 import { pantryService, PANTRY_STATES, normalizeIngredientName } from '../services/pantryService';
+import { getCycleDays } from '../services/historyService';
 
 const CHECKED_KEY = 'recetario_shopping_checked_v1';
-
-const DAYS = [
-  { id: 'lunes', label: 'Lunes' },
-  { id: 'martes', label: 'Martes' },
-  { id: 'miercoles', label: 'Miércoles' },
-  { id: 'jueves', label: 'Jueves' },
-  { id: 'viernes', label: 'Viernes' },
-  { id: 'sabado', label: 'Sábado' },
-  { id: 'domingo', label: 'Domingo' }
-];
 
 const MEALS = [
   { id: 'comida', label: 'Comida' },
   { id: 'cena', label: 'Cena' }
 ];
 
-const ALL_SLOTS = DAYS.flatMap((day) =>
-  MEALS.map((meal) => ({
-    key: `${day.id}_${meal.id}`,
-    dayLabel: day.label,
-    mealLabel: meal.label
-  }))
-);
-
 function normalizeDish(entry, fallbackIdx = 0) {
   return {
     uid: entry.uid || `${entry.recipeId}_${fallbackIdx}`,
+    historyId: entry.historyId || null,
     recipeId: entry.recipeId,
     mode: entry.mode || 'cook',
     racionesCocinar: Number(entry.racionesCocinar ?? entry.raciones ?? 2),
     racionesComer: Number(entry.racionesComer ?? entry.raciones ?? 2),
     completed: !!entry.completed,
-    appliedDelta: Number(entry.appliedDelta || 0)
+    appliedDelta: Number(entry.appliedDelta || 0),
+    appliedDate: entry.appliedDate || null
   };
 }
 
@@ -57,11 +42,14 @@ function getSlotDishes(rawSlot) {
 export default function WeekendPlanner({
   recipes,
   pantryItems,
-  plan,
-  onUpdatePlan,
+  weekStart,
+  slots,
+  onUpdateSlots,
   onUpdatePantry,
-  onUpdateStock,
-  onSelectRecipe
+  onCompletePlannerDish,
+  onUndoPlannerDish,
+  onSelectRecipe,
+  onOpenHistory
 }) {
   const [addingToSlot, setAddingToSlot] = useState(null);
   const [showCoveredPantry, setShowCoveredPantry] = useState(false);
@@ -74,6 +62,17 @@ export default function WeekendPlanner({
     localStorage.setItem(CHECKED_KEY, JSON.stringify(checkedItems));
   }, [checkedItems]);
 
+  const cycleDays = getCycleDays(weekStart);
+  const allSlots = cycleDays.flatMap((day) =>
+    MEALS.map((meal) => ({
+      key: `${day.id}_${meal.id}`,
+      dayLabel: day.label,
+      dateStr: day.dateStr,
+      mealId: meal.id,
+      mealLabel: meal.label
+    }))
+  );
+
   const buildDefaultDish = (recipeId) => {
     const recipe = recipes.find((r) => r.id === recipeId);
     const stock = recipe?.raciones_disponibles || 0;
@@ -83,41 +82,43 @@ export default function WeekendPlanner({
 
     return {
       uid: crypto.randomUUID(),
+      historyId: null,
       recipeId,
       mode: defaultMode,
       racionesCocinar: base,
       racionesComer: defaultComer,
       completed: false,
-      appliedDelta: 0
+      appliedDelta: 0,
+      appliedDate: null
     };
   };
 
   const addDishToSlot = (slotKey, recipeId) => {
     if (!recipeId) return;
-    const currentDishes = getSlotDishes(plan[slotKey]);
+    const currentDishes = getSlotDishes(slots[slotKey]);
     const newDish = buildDefaultDish(recipeId);
-    onUpdatePlan({
-      ...plan,
+    onUpdateSlots({
+      ...slots,
       [slotKey]: [...currentDishes, newDish]
     });
     setAddingToSlot(null);
   };
 
   const removeDishFromSlot = (slotKey, dishUid) => {
-    const currentDishes = getSlotDishes(plan[slotKey]);
+    const currentDishes = getSlotDishes(slots[slotKey]);
     const target = currentDishes.find((d) => d.uid === dishUid);
-    if (target?.completed && target.appliedDelta !== 0) {
-      onUpdateStock(target.recipeId, -target.appliedDelta, null);
+    if (target?.completed) {
+      onUndoPlannerDish(target);
     }
 
     const remaining = currentDishes.filter((d) => d.uid !== dishUid);
-    const updatedPlan = { ...plan };
+    const updatedSlots = { ...slots };
     if (remaining.length === 0) {
-      delete updatedPlan[slotKey];
+      delete updatedSlots[slotKey];
     } else {
-      updatedPlan[slotKey] = remaining;
+      updatedSlots[slotKey] = remaining;
     }
-    onUpdatePlan(updatedPlan);
+    onUpdateSlots(updatedSlots);
   };
 
   const changeDishRecipe = (slotKey, dishUid, newRecipeId) => {
@@ -125,18 +126,18 @@ export default function WeekendPlanner({
       removeDishFromSlot(slotKey, dishUid);
       return;
     }
-    const currentDishes = getSlotDishes(plan[slotKey]);
+    const currentDishes = getSlotDishes(slots[slotKey]);
     const nextDishes = currentDishes.map((d) =>
       d.uid === dishUid && !d.completed ? { ...buildDefaultDish(newRecipeId), uid: dishUid } : d
     );
-    onUpdatePlan({
-      ...plan,
+    onUpdateSlots({
+      ...slots,
       [slotKey]: nextDishes
     });
   };
 
   const updateDishField = (slotKey, dishUid, changes) => {
-    const currentDishes = getSlotDishes(plan[slotKey]);
+    const currentDishes = getSlotDishes(slots[slotKey]);
     const nextDishes = currentDishes.map((d) => {
       if (d.uid !== dishUid || d.completed) return d;
       const updated = { ...d, ...changes };
@@ -146,14 +147,14 @@ export default function WeekendPlanner({
       return updated;
     });
 
-    onUpdatePlan({
-      ...plan,
+    onUpdateSlots({
+      ...slots,
       [slotKey]: nextDishes
     });
   };
 
-  const handleToggleCompleted = (slotKey, dishUid) => {
-    const currentDishes = getSlotDishes(plan[slotKey]);
+  const handleToggleCompleted = (slotKey, dishUid, dateStr, mealId) => {
+    const currentDishes = getSlotDishes(slots[slotKey]);
     const target = currentDishes.find((d) => d.uid === dishUid);
     if (!target) return;
 
@@ -162,23 +163,32 @@ export default function WeekendPlanner({
 
     let updatedDish = target;
     if (!target.completed) {
-      const today = new Date().toISOString().split('T')[0];
-      if (target.mode === 'cook') {
-        const sobras = Math.max(0, target.racionesCocinar - target.racionesComer);
-        onUpdateStock(recipe.id, sobras, today);
-        updatedDish = { ...target, completed: true, appliedDelta: sobras };
-      } else {
-        const delta = -Math.abs(target.racionesComer);
-        onUpdateStock(recipe.id, delta, null);
-        updatedDish = { ...target, completed: true, appliedDelta: delta };
-      }
+      const result = onCompletePlannerDish({
+        entry: target,
+        recipe,
+        dateStr,
+        momento: mealId
+      });
+      updatedDish = {
+        ...target,
+        completed: true,
+        historyId: result.historyId,
+        appliedDelta: result.stockDelta,
+        appliedDate: dateStr
+      };
     } else {
-      onUpdateStock(recipe.id, -target.appliedDelta, null);
-      updatedDish = { ...target, completed: false, appliedDelta: 0 };
+      onUndoPlannerDish(target);
+      updatedDish = {
+        ...target,
+        completed: false,
+        historyId: null,
+        appliedDelta: 0,
+        appliedDate: null
+      };
     }
 
-    onUpdatePlan({
-      ...plan,
+    onUpdateSlots({
+      ...slots,
       [slotKey]: currentDishes.map((d) => (d.uid === dishUid ? updatedDish : d))
     });
   };
@@ -188,38 +198,43 @@ export default function WeekendPlanner({
     if (suggestions.length === 0) return;
 
     const usedIds = new Set(
-      Object.values(plan).flatMap((slot) => getSlotDishes(slot).map((d) => d.recipeId))
+      Object.values(slots).flatMap((slot) => getSlotDishes(slot).map((d) => d.recipeId))
     );
     const available = suggestions.filter((r) => !usedIds.has(r.id));
     const pool = available.length > 0 ? available : suggestions;
 
-    const nextPlan = { ...plan };
+    const nextSlots = { ...slots };
     let idx = 0;
 
-    for (const slot of ALL_SLOTS) {
-      const existing = getSlotDishes(nextPlan[slot.key]);
+    for (const slot of allSlots) {
+      const existing = getSlotDishes(nextSlots[slot.key]);
       if (existing.length === 0 && pool[idx % pool.length]) {
         const chosen = pool[idx % pool.length];
         const base = chosen.raciones_base || 2;
-        nextPlan[slot.key] = [
+        nextSlots[slot.key] = [
           {
             uid: crypto.randomUUID(),
+            historyId: null,
             recipeId: chosen.id,
             mode: 'cook',
             racionesCocinar: base,
             racionesComer: Math.min(2, base),
             completed: false,
-            appliedDelta: 0
+            appliedDelta: 0,
+            appliedDate: null
           }
         ];
         idx++;
       }
     }
-    onUpdatePlan(nextPlan);
+    onUpdateSlots(nextSlots);
   };
 
-  const handleClearPlan = () => {
-    onUpdatePlan({});
+  const handleClearSlotsOnly = () => {
+    if (!window.confirm('¿Vaciar las selecciones de esta semana? (Tus tuppers en nevera y tu historial guardado no se borrarán)')) {
+      return;
+    }
+    onUpdateSlots({});
     setCheckedItems({});
   };
 
@@ -227,9 +242,8 @@ export default function WeekendPlanner({
   const { shoppingByCategory, coveredByPantry } = (() => {
     const aggregated = {};
 
-    // 1. Reunir ingredientes de todos los platos pendientes en modo "Cocinar"
-    for (const slot of ALL_SLOTS) {
-      const dishes = getSlotDishes(plan[slot.key]);
+    for (const slot of allSlots) {
+      const dishes = getSlotDishes(slots[slot.key]);
       for (const entry of dishes) {
         if (entry.completed || entry.mode !== 'cook') continue;
 
@@ -264,9 +278,6 @@ export default function WeekendPlanner({
     const coveredList = [];
     const includedNormalizedNames = new Set();
 
-    // 2. Filtrar contra Despensa:
-    //    - Si coincide en Despensa y está en "Tengo" -> NO sale en lista de compra (va a coveredByPantry).
-    //    - Si NO está en Despensa (ej. azafrán) o está en "Agotado" / "Queda poco" -> SÍ sale en lista de compra.
     for (const item of Object.values(aggregated)) {
       includedNormalizedNames.add(item.normName);
       const pantryMatch = pantryService.findMatch(item.nombre, pantryItems);
@@ -282,7 +293,6 @@ export default function WeekendPlanner({
       }
     }
 
-    // 3. Añadir ingredientes de Despensa marcados como "Agotado" o "Queda poco" aunque no estén en recetas
     for (const pItem of pantryItems) {
       if (pItem.estado === PANTRY_STATES.POCO || pItem.estado === PANTRY_STATES.AGOTADO) {
         const normName = normalizeIngredientName(pItem.nombre);
@@ -336,46 +346,63 @@ export default function WeekendPlanner({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Columna izquierda: Planificador Semanal (Lunes a Domingo) */}
+      {/* Columna izquierda: Planificador semanal (Sábado a Viernes) */}
       <div className="lg:col-span-7 space-y-4">
         <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3">
-            <div className="flex items-center gap-2">
-              <CalendarDays className="w-5 h-5 text-emerald-600" />
-              <h2 className="font-bold text-lg text-stone-800">Planificador semanal</h2>
+            <div>
+              <div className="flex items-center gap-2">
+                <CalendarDays className="w-5 h-5 text-emerald-600" />
+                <h2 className="font-bold text-lg text-stone-800">Planificador semanal</h2>
+              </div>
+              <p className="text-xs text-stone-400 mt-0.5">
+                Se reinicia cada sábado conservando tus tuppers e historial.
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleAutoSuggest}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold cursor-pointer"
+                onClick={onOpenHistory}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50 text-xs font-medium cursor-pointer"
+                title="Registrar una comida de días anteriores"
               >
-                <Sparkles className="w-3.5 h-3.5" /> Rellenar huecos
+                <History className="w-3.5 h-3.5 text-emerald-600" /> Anotar día pasado
               </button>
               <button
                 type="button"
-                onClick={handleClearPlan}
+                onClick={handleAutoSuggest}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Sugerir
+              </button>
+              <button
+                type="button"
+                onClick={handleClearSlotsOnly}
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-500 hover:text-stone-800 text-xs cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Limpiar
+                <RotateCcw className="w-3.5 h-3.5" /> Vaciar
               </button>
             </div>
           </div>
 
-          {/* Días y comidas */}
+          {/* Días del ciclo actual */}
           <div className="space-y-4">
-            {DAYS.map((day) => (
+            {cycleDays.map((day) => (
               <div
                 key={day.id}
                 className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-4 space-y-3"
               >
-                <h3 className="font-bold text-sm text-stone-800">{day.label}</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-sm text-stone-800">
+                    {day.label} <span className="font-normal text-stone-400">· {day.shortDate}</span>
+                  </h3>
+                </div>
 
                 <div className="space-y-3">
                   {MEALS.map((meal) => {
                     const slotKey = `${day.id}_${meal.id}`;
-                    const dishes = getSlotDishes(plan[slotKey]);
+                    const dishes = getSlotDishes(slots[slotKey]);
 
                     return (
                       <div key={slotKey} className="rounded-lg border border-stone-200 bg-white p-3 space-y-2.5">
@@ -611,7 +638,9 @@ export default function WeekendPlanner({
                                 {!entry.completed ? (
                                   <button
                                     type="button"
-                                    onClick={() => handleToggleCompleted(slotKey, entry.uid)}
+                                    onClick={() =>
+                                      handleToggleCompleted(slotKey, entry.uid, day.dateStr, meal.id)
+                                    }
                                     className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer"
                                   >
                                     <Check className="w-3.5 h-3.5" /> Hecho
@@ -619,10 +648,12 @@ export default function WeekendPlanner({
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => handleToggleCompleted(slotKey, entry.uid)}
+                                    onClick={() =>
+                                      handleToggleCompleted(slotKey, entry.uid, day.dateStr, meal.id)
+                                    }
                                     className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 font-semibold hover:bg-emerald-200 cursor-pointer"
                                   >
-                                    <Undo2 className="w-3 h-3" /> Aplicado
+                                    <Undo2 className="w-3 h-3" /> Guardado
                                   </button>
                                 )}
                               </div>
