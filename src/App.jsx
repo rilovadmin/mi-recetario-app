@@ -1,27 +1,50 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Plus, Search, Download, Upload, Clock, Users, ChefHat,
-  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake
+  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History
 } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { pantryService, PANTRY_STATES } from './services/pantryService';
+import { historyService, getSaturdayCycleStart, toLocalDateString } from './services/historyService';
 import RecipeForm from './components/RecipeForm';
 import RecipeDetail from './components/RecipeDetail';
 import SyncModal from './components/SyncModal';
 import RecommendationsView from './components/RecommendationsView';
 import WeekendPlanner from './components/WeekendPlanner';
 import PantryView from './components/PantryView';
+import HistoryView from './components/HistoryView';
 
 const PLAN_KEY = 'recetario_weekend_v1';
 const PLAN_FILE = 'plan_semanal.json';
 
+function parsePlanState(raw) {
+  const currentCycle = getSaturdayCycleStart();
+  if (!raw || typeof raw !== 'object') {
+    return { weekStart: currentCycle, slots: {} };
+  }
+  if ('weekStart' in raw && 'slots' in raw) {
+    return { weekStart: raw.weekStart, slots: raw.slots || {} };
+  }
+  // Migración desde formato antiguo
+  return { weekStart: currentCycle, slots: raw };
+}
+
 export default function App() {
   const [recipes, setRecipes] = useState(() => storageService.getAll());
   const [pantryItems, setPantryItems] = useState(() => pantryService.getAll());
-  const [plan, setPlan] = useState(() => {
+  const [history, setHistory] = useState(() => historyService.getAll());
+  const [planState, setPlanState] = useState(() => {
     const saved = localStorage.getItem(PLAN_KEY);
-    return saved ? JSON.parse(saved) : {};
+    const parsed = parsePlanState(saved ? JSON.parse(saved) : null);
+    const currentCycle = getSaturdayCycleStart();
+    if (parsed.weekStart !== currentCycle) {
+      const reset = { weekStart: currentCycle, slots: {} };
+      localStorage.setItem(PLAN_KEY, JSON.stringify(reset));
+      return reset;
+    }
+    return parsed;
   });
+
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('recipes');
   const [view, setView] = useState('list');
@@ -37,17 +60,35 @@ export default function App() {
     if (!storageService.getGitHubConfig()) return;
     setSyncStatus('syncing');
     try {
-      const [remoteRecipes, remotePantry, remotePlan] = await Promise.all([
+      const [remoteRecipes, remotePantry, remotePlan, remoteHistory] = await Promise.all([
         storageService.syncFromGitHub(),
         pantryService.syncFromGitHub(),
-        storageService.fetchJsonFromGitHub(PLAN_FILE)
+        storageService.fetchJsonFromGitHub(PLAN_FILE),
+        historyService.syncFromGitHub()
       ]);
+
       setRecipes(remoteRecipes);
       setPantryItems(remotePantry);
-      if (remotePlan && typeof remotePlan === 'object') {
-        localStorage.setItem(PLAN_KEY, JSON.stringify(remotePlan));
-        setPlan(remotePlan);
+      setHistory(remoteHistory);
+
+      const currentCycle = getSaturdayCycleStart();
+      const parsedPlan = parsePlanState(remotePlan);
+
+      // Si ya llegó el sábado de una nueva semana, reinicia la pizarra una sola vez
+      if (parsedPlan.weekStart !== currentCycle) {
+        const freshPlan = { weekStart: currentCycle, slots: {} };
+        localStorage.setItem(PLAN_KEY, JSON.stringify(freshPlan));
+        setPlanState(freshPlan);
+        await storageService.pushJsonToGitHub(
+          PLAN_FILE,
+          freshPlan,
+          `Reinicio semanal sábado (${currentCycle})`
+        );
+      } else {
+        localStorage.setItem(PLAN_KEY, JSON.stringify(parsedPlan));
+        setPlanState(parsedPlan);
       }
+
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
@@ -80,6 +121,18 @@ export default function App() {
     }
   };
 
+  const syncHistoryToCloud = async (updatedHistory) => {
+    if (!storageService.getGitHubConfig()) return;
+    setSyncStatus('syncing');
+    try {
+      await historyService.pushToGitHub(updatedHistory);
+      lastSyncRef.current = Date.now();
+      setSyncStatus('synced');
+    } catch {
+      setSyncStatus('error');
+    }
+  };
+
   const handleUpdatePantry = async (updatedPantry) => {
     setPantryItems(updatedPantry);
     if (!storageService.getGitHubConfig()) return;
@@ -93,15 +146,19 @@ export default function App() {
     }
   };
 
-  const handleUpdatePlan = async (updatedPlan) => {
-    setPlan(updatedPlan);
-    localStorage.setItem(PLAN_KEY, JSON.stringify(updatedPlan));
+  const handleUpdateSlots = async (updatedSlots) => {
+    const nextPlanState = {
+      weekStart: getSaturdayCycleStart(),
+      slots: updatedSlots
+    };
+    setPlanState(nextPlanState);
+    localStorage.setItem(PLAN_KEY, JSON.stringify(nextPlanState));
     if (!storageService.getGitHubConfig()) return;
     setSyncStatus('syncing');
     try {
       await storageService.pushJsonToGitHub(
         PLAN_FILE,
-        updatedPlan,
+        nextPlanState,
         `Actualizar plan semanal (${new Date().toLocaleString('es-ES')})`
       );
       lastSyncRef.current = Date.now();
@@ -111,14 +168,88 @@ export default function App() {
     }
   };
 
-  const handleUpdateStock = async (id, delta, cookedDate = null) => {
-    const updated = storageService.updateRecipeStock(id, delta, cookedDate);
+  const handleUpdateStock = async (id, delta, cookedDate = null, removeCookedDate = null) => {
+    const updated = storageService.updateRecipeStock(id, delta, cookedDate, removeCookedDate);
     setRecipes(updated);
     if (selectedRecipe && selectedRecipe.id === id) {
       const refreshed = updated.find((r) => r.id === id);
       if (refreshed) setSelectedRecipe(refreshed);
     }
     await syncToCloud(updated);
+  };
+
+  const handleCompletePlannerDish = ({ entry, recipe, dateStr, momento }) => {
+    const historyId = crypto.randomUUID();
+    const isCook = entry.mode === 'cook';
+    const stockDelta = isCook
+      ? Math.max(0, entry.racionesCocinar - entry.racionesComer)
+      : -Math.abs(entry.racionesComer);
+
+    const updatedHistory = historyService.addEntry({
+      id: historyId,
+      fecha: dateStr,
+      momento,
+      recipeId: recipe.id,
+      titulo: recipe.titulo,
+      mode: entry.mode,
+      racionesCocinadas: isCook ? entry.racionesCocinar : 0,
+      racionesComidas: entry.racionesComer,
+      stockDelta
+    });
+    setHistory(updatedHistory);
+    syncHistoryToCloud(updatedHistory);
+
+    handleUpdateStock(recipe.id, stockDelta, isCook ? dateStr : null);
+    return { historyId, stockDelta };
+  };
+
+  const handleUndoPlannerDish = (entry) => {
+    if (entry.historyId) {
+      const updatedHistory = historyService.removeEntry(entry.historyId);
+      setHistory(updatedHistory);
+      syncHistoryToCloud(updatedHistory);
+    }
+    handleUpdateStock(
+      entry.recipeId,
+      -entry.appliedDelta,
+      null,
+      entry.mode === 'cook' ? entry.appliedDate : null
+    );
+  };
+
+  const handleLogRetroactiveMeal = ({ fecha, momento, recipe, mode, racionesCocinadas, racionesComidas }) => {
+    const isCook = mode === 'cook';
+    const stockDelta = isCook
+      ? Math.max(0, racionesCocinadas - racionesComidas)
+      : -Math.abs(racionesComidas);
+
+    const updatedHistory = historyService.addEntry({
+      fecha,
+      momento,
+      recipeId: recipe.id,
+      titulo: recipe.titulo,
+      mode,
+      racionesCocinadas,
+      racionesComidas,
+      stockDelta
+    });
+    setHistory(updatedHistory);
+    syncHistoryToCloud(updatedHistory);
+
+    handleUpdateStock(recipe.id, stockDelta, isCook ? fecha : null);
+  };
+
+  const handleDeleteHistoryEntry = (item) => {
+    const updatedHistory = historyService.removeEntry(item.id);
+    setHistory(updatedHistory);
+    syncHistoryToCloud(updatedHistory);
+
+    handleUpdateStock(
+      item.recipeId,
+      -item.stockDelta,
+      null,
+      item.mode === 'cook' ? item.fecha : null
+    );
   };
 
   const handleSaveRecipe = async (recipe) => {
@@ -138,7 +269,22 @@ export default function App() {
   };
 
   const handleMarkCooked = async (id) => {
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = toLocalDateString();
+    const recipe = recipes.find((r) => r.id === id);
+    if (recipe) {
+      const updatedHistory = historyService.addEntry({
+        fecha: hoy,
+        momento: 'comida',
+        recipeId: recipe.id,
+        titulo: recipe.titulo,
+        mode: 'cook',
+        racionesCocinadas: recipe.raciones_base || 2,
+        racionesComidas: recipe.raciones_base || 2,
+        stockDelta: 0
+      });
+      setHistory(updatedHistory);
+      syncHistoryToCloud(updatedHistory);
+    }
     await handleUpdateStock(id, 0, hoy);
   };
 
@@ -307,6 +453,17 @@ export default function App() {
               </span>
             )}
           </button>
+
+          <button
+            onClick={() => switchTab('history')}
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+              activeTab === 'history' && view === 'list'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-stone-500 hover:text-stone-800'
+            }`}
+          >
+            <History className="w-4 h-4" /> Historial
+          </button>
         </nav>
       </header>
 
@@ -338,16 +495,28 @@ export default function App() {
           <WeekendPlanner
             recipes={recipes}
             pantryItems={pantryItems}
-            plan={plan}
-            onUpdatePlan={handleUpdatePlan}
+            weekStart={planState.weekStart}
+            slots={planState.slots}
+            onUpdateSlots={handleUpdateSlots}
             onUpdatePantry={handleUpdatePantry}
-            onUpdateStock={handleUpdateStock}
+            onCompletePlannerDish={handleCompletePlannerDish}
+            onUndoPlannerDish={handleUndoPlannerDish}
             onSelectRecipe={openRecipeDetail}
+            onOpenHistory={() => switchTab('history')}
           />
         )}
 
         {view === 'list' && activeTab === 'pantry' && (
           <PantryView items={pantryItems} onUpdatePantry={handleUpdatePantry} />
+        )}
+
+        {view === 'list' && activeTab === 'history' && (
+          <HistoryView
+            recipes={recipes}
+            history={history}
+            onLogRetroactiveMeal={handleLogRetroactiveMeal}
+            onDeleteHistoryEntry={handleDeleteHistoryEntry}
+          />
         )}
 
         {view === 'list' && activeTab === 'recipes' && (
