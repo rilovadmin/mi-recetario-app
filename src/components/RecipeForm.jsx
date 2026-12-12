@@ -33,7 +33,10 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
   const addIngrediente = () => {
     setRecipe({
       ...recipe,
-      ingredientes: [...recipe.ingredientes, { nombre: '', cantidad: 1, unidad: 'ud', categoria: 'despensa' }]
+      ingredientes: [
+        ...recipe.ingredientes,
+        { nombre: '', cantidad: 1, unidad: 'ud', categoria: 'despensa' }
+      ]
     });
   };
 
@@ -57,7 +60,10 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
 
   const removePaso = (index) => {
     if (recipe.pasos.length === 1) return;
-    setRecipe({ ...recipe, pasos: recipe.pasos.filter((_, i) => i !== index) });
+    setRecipe({
+      ...recipe,
+      pasos: recipe.pasos.filter((_, i) => i !== index)
+    });
   };
 
   const handleSubmit = (e) => {
@@ -80,6 +86,7 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
       titulo: recipe.titulo.trim(),
       tiempo_minutos: Number(recipe.tiempo_minutos) || 15,
       raciones_base: Number(recipe.raciones_base) || 1,
+      raciones_disponibles: Math.max(0, Number(recipe.raciones_disponibles) || 0),
       etiquetas: etiquetasLimpias,
       ingredientes: ingredientesLimpios,
       pasos: pasosLimpios
@@ -87,20 +94,26 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="max-w-3xl mx-auto bg-white rounded-2xl shadow-sm border border-stone-200 p-6 space-y-6">
+    <form
+      onSubmit={handleSubmit}
+      className="max-w-3xl mx-auto bg-white rounded-2xl shadow-sm border border-stone-200 p-6 space-y-6"
+    >
       <div className="flex items-center justify-between border-b border-stone-100 pb-4">
-        <button type="button" onClick={onCancel} className="flex items-center gap-2 text-stone-600 hover:text-stone-900 cursor-pointer">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="flex items-center gap-2 text-stone-600 hover:text-stone-900 cursor-pointer"
+        >
           <ArrowLeft className="w-5 h-5" /> Volver
         </button>
-        <h2 className="text-xl font-bold text-stone-800">
+        <h2 className="font-bold text-lg text-stone-800">
           {initialRecipe ? 'Editar receta' : 'Nueva receta'}
         </h2>
-        <div className="w-16" />
       </div>
 
       {/* Datos básicos */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="md:col-span-2">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+        <div className="md:col-span-6">
           <label className="block text-sm font-medium text-stone-700 mb-1">Nombre del plato *</label>
           <input
             type="text"
@@ -111,7 +124,8 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
             className="w-full rounded-lg border border-stone-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
-        <div>
+
+        <div className="md:col-span-2">
           <label className="block text-sm font-medium text-stone-700 mb-1">Tiempo (min)</label>
           <input
             type="number"
@@ -121,13 +135,25 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
             className="w-full rounded-lg border border-stone-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
-        <div>
+
+        <div className="md:col-span-2">
           <label className="block text-sm font-medium text-stone-700 mb-1">Raciones base</label>
           <input
             type="number"
             min="1"
             value={recipe.raciones_base}
             onChange={(e) => setRecipe({ ...recipe, raciones_base: e.target.value })}
+            className="w-full rounded-lg border border-stone-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+        </div>
+
+        <div className="md:col-span-2">
+          <label className="block text-sm font-medium text-stone-700 mb-1">En nevera</label>
+          <input
+            type="number"
+            min="0"
+            value={recipe.raciones_disponibles ?? 0}
+            onChange={(e) => setRecipe({ ...recipe, raciones_disponibles: e.target.value })}
             className="w-full rounded-lg border border-stone-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
@@ -154,8 +180,11 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
             ))}
           </div>
         </div>
+
         <div>
-          <label className="block text-sm font-medium text-stone-700 mb-1">Etiquetas (separadas por comas)</label>
+          <label className="block text-sm font-medium text-stone-700 mb-1">
+            Etiquetas (separadas por comas)
+          </label>
           <input
             type="text"
             placeholder="Ej: cuchara, rápida, batch-cooking"
@@ -170,10 +199,15 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <label className="block text-sm font-semibold text-stone-800">Ingredientes</label>
-          <button type="button" onClick={addIngrediente} className="text-sm text-emerald-700 hover:text-emerald-800 font-medium flex items-center gap-1 cursor-pointer">
+          <button
+            type="button"
+            onClick={addIngrediente}
+            className="text-sm text-emerald-700 hover:text-emerald-800 font-medium flex items-center gap-1 cursor-pointer"
+          >
             <Plus className="w-4 h-4" /> Añadir ingrediente
           </button>
         </div>
+
         {recipe.ingredientes.map((ing, idx) => (
           <div key={idx} className="grid grid-cols-12 gap-2 items-center">
             <input
@@ -189,7 +223,9 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
               onChange={(e) => updateIngrediente(idx, 'unidad', e.target.value)}
               className="col-span-2 rounded-lg border border-stone-300 px-2 py-2 text-sm bg-white"
             >
-              {UNIDADES.map((u) => <option key={u} value={u}>{u}</option>)}
+              {UNIDADES.map((u) => (
+                <option key={u} value={u}>{u}</option>
+              ))}
             </select>
             <input
               type="text"
@@ -203,9 +239,15 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
               onChange={(e) => updateIngrediente(idx, 'categoria', e.target.value)}
               className="col-span-3 rounded-lg border border-stone-300 px-2 py-2 text-sm bg-white capitalize"
             >
-              {CATEGORIAS.map((c) => <option key={c} value={c}>{c}</option>)}
+              {CATEGORIAS.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
             </select>
-            <button type="button" onClick={() => removeIngrediente(idx)} className="col-span-1 text-stone-400 hover:text-red-500 flex justify-center cursor-pointer">
+            <button
+              type="button"
+              onClick={() => removeIngrediente(idx)}
+              className="col-span-1 text-stone-400 hover:text-red-500 flex justify-center cursor-pointer"
+            >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
@@ -216,10 +258,15 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <label className="block text-sm font-semibold text-stone-800">Preparación paso a paso</label>
-          <button type="button" onClick={addPaso} className="text-sm text-emerald-700 hover:text-emerald-800 font-medium flex items-center gap-1 cursor-pointer">
+          <button
+            type="button"
+            onClick={addPaso}
+            className="text-sm text-emerald-700 hover:text-emerald-800 font-medium flex items-center gap-1 cursor-pointer"
+          >
             <Plus className="w-4 h-4" /> Añadir paso
           </button>
         </div>
+
         {recipe.pasos.map((paso, idx) => (
           <div key={idx} className="flex gap-2 items-start">
             <span className="mt-2 text-xs font-bold text-stone-400 w-5">{idx + 1}.</span>
@@ -230,7 +277,11 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
               onChange={(e) => updatePaso(idx, e.target.value)}
               className="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
-            <button type="button" onClick={() => removePaso(idx)} className="mt-2 text-stone-400 hover:text-red-500 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => removePaso(idx)}
+              className="mt-2 text-stone-400 hover:text-red-500 cursor-pointer"
+            >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
@@ -238,10 +289,17 @@ export default function RecipeForm({ initialRecipe, onSave, onCancel }) {
       </div>
 
       <div className="flex justify-end gap-3 pt-4 border-t border-stone-100">
-        <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-50 cursor-pointer">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-4 py-2 rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-50 cursor-pointer"
+        >
           Cancelar
         </button>
-        <button type="submit" className="px-6 py-2 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 cursor-pointer">
+        <button
+          type="submit"
+          className="px-6 py-2 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 cursor-pointer"
+        >
           Guardar receta
         </button>
       </div>

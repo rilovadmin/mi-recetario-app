@@ -1,6 +1,7 @@
 import { normalizeRecipe } from '../models/recipeModel';
 
 const STORAGE_KEY = 'recetario_db_v1';
+const AUTO_BACKUP_KEY = 'recetario_auto_backup_v1';
 const GITHUB_CONFIG_KEY = 'recetario_github_config_v1';
 const RECIPES_FILE = 'recetas.json';
 
@@ -26,14 +27,42 @@ function base64ToUtf8(base64) {
 
 export const storageService = {
   getAll() {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw).map(normalizeRecipe);
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(normalizeRecipe) : [];
+    } catch {
+      return [];
+    }
   },
 
   saveAll(recipes) {
     const normalized = recipes.map(normalizeRecipe);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    if (normalized.length > 0) {
+      try {
+        localStorage.setItem(
+          AUTO_BACKUP_KEY,
+          JSON.stringify({
+            updatedAt: new Date().toISOString(),
+            count: normalized.length,
+            recipes: normalized
+          })
+        );
+      } catch {
+        // Ignorar si el almacenamiento local está lleno
+      }
+    }
+  },
+
+  getAutoBackup() {
+    try {
+      const raw = localStorage.getItem(AUTO_BACKUP_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
   },
 
   saveRecipe(recipe) {
@@ -62,7 +91,7 @@ export const storageService = {
 
     const current = recipes[index];
     const nextStock = Math.max(0, (current.raciones_disponibles || 0) + delta);
-    let nextHistory = [...(current.historial_cocinado || [])];
+    const nextHistory = [...(current.historial_cocinado || [])];
 
     if (removeCookedDate) {
       const idxToRemove = nextHistory.lastIndexOf(removeCookedDate);
@@ -100,7 +129,9 @@ export const storageService = {
     if (!Array.isArray(parsed)) {
       throw new Error('El archivo no tiene el formato correcto.');
     }
-    const normalized = parsed.map(normalizeRecipe);
+    const normalized = parsed
+      .filter((item) => item && typeof item === 'object' && item.titulo)
+      .map(normalizeRecipe);
     this.saveAll(normalized);
     return normalized;
   },
@@ -108,8 +139,12 @@ export const storageService = {
   // --- SINCRONIZACIÓN EN COLA CON GITHUB ---
 
   getGitHubConfig() {
-    const raw = localStorage.getItem(GITHUB_CONFIG_KEY);
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem(GITHUB_CONFIG_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
   },
 
   saveGitHubConfig(config) {
@@ -147,17 +182,36 @@ export const storageService = {
     const config = customConfig || this.getGitHubConfig();
     if (!config) return null;
     const fileData = await this._fetchGitHubRaw(filePath, config);
-    if (!fileData) return null;
+    if (!fileData || !fileData.content) return null;
     return JSON.parse(base64ToUtf8(fileData.content));
   },
 
-  async pushJsonToGitHub(filePath, data, commitMessage, customConfig = null) {
+  async pushJsonToGitHub(filePath, data, commitMessage, customConfig = null, options = {}) {
     const config = customConfig || this.getGitHubConfig();
     if (!config) return;
 
     const executePush = async () => {
       const attempt = async () => {
         const existing = await this._fetchGitHubRaw(filePath, config);
+
+        // Escudo anti-borrado: impedir sobrescribir recetas en GitHub con [] salvo borrado explícito
+        if (
+          filePath === RECIPES_FILE &&
+          Array.isArray(data) &&
+          data.length === 0 &&
+          !options.allowEmpty &&
+          existing?.content
+        ) {
+          try {
+            const remoteParsed = JSON.parse(base64ToUtf8(existing.content));
+            if (Array.isArray(remoteParsed) && remoteParsed.length > 0) {
+              return { ok: true, skippedEmptyOverwrite: true };
+            }
+          } catch {
+            // Continuar si el remoto no era JSON válido
+          }
+        }
+
         const url = `https://api.github.com/repos/${config.owner}/${config.repo}/contents/${filePath}`;
         const body = {
           message: commitMessage,
@@ -192,12 +246,13 @@ export const storageService = {
     return nextTask;
   },
 
-  async pushToGitHub(recipes, customConfig = null) {
+  async pushToGitHub(recipes, customConfig = null, options = {}) {
     await this.pushJsonToGitHub(
       RECIPES_FILE,
       recipes.map(normalizeRecipe),
       `Actualizar recetas (${new Date().toLocaleString('es-ES')})`,
-      customConfig
+      customConfig,
+      options
     );
   },
 
@@ -208,7 +263,9 @@ export const storageService = {
     const remoteRecipes = await this.fetchJsonFromGitHub(RECIPES_FILE, config);
     if (!remoteRecipes) {
       const localRecipes = this.getAll();
-      await this.pushToGitHub(localRecipes, config);
+      if (localRecipes.length > 0) {
+        await this.pushToGitHub(localRecipes, config);
+      }
       return localRecipes;
     }
 

@@ -1,5 +1,7 @@
-export function getCurrentSeason() {
-  const month = new Date().getMonth(); // 0 = Enero ... 11 = Diciembre
+import { normalizeIngredientName } from './pantryService';
+
+export function getCurrentSeason(date = new Date()) {
+  const month = date.getMonth(); // 0 = Enero ... 11 = Diciembre
   if (month === 11 || month <= 1) return 'invierno';
   if (month >= 2 && month <= 4) return 'primavera';
   if (month >= 5 && month <= 7) return 'verano';
@@ -8,20 +10,28 @@ export function getCurrentSeason() {
 
 export function getDaysSinceLastCooked(recipe) {
   const history = recipe.historial_cocinado;
-  if (!history || history.length === 0) return 999;
+  if (!Array.isArray(history) || history.length === 0) return 999;
 
   const sorted = [...history].sort();
-  const lastDate = new Date(sorted[sorted.length - 1]);
-  const today = new Date();
-  const diffMs = today.setHours(0, 0, 0, 0) - lastDate.setHours(0, 0, 0, 0);
+  const lastStr = sorted[sorted.length - 1];
+  const [y, m, d] = lastStr.split('-').map(Number);
+  if (!y || !m || !d) return 999;
+
+  const lastDate = new Date(y, m - 1, d);
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffMs = todayMidnight - lastDate;
   return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
 }
 
-export function getRecommendedRecipes(recipes, { pantryText = '', maxTime = 0, onlyCurrentSeason = false } = {}) {
+export function getRecommendedRecipes(
+  recipes = [],
+  { pantryText = '', maxTime = 0, onlyCurrentSeason = false } = {}
+) {
   const currentSeason = getCurrentSeason();
   const pantryTerms = pantryText
     .split(',')
-    .map((item) => item.trim().toLowerCase())
+    .map((item) => normalizeIngredientName(item))
     .filter(Boolean);
 
   return recipes
@@ -43,7 +53,8 @@ export function getRecommendedRecipes(recipes, { pantryText = '', maxTime = 0, o
 
       if (pantryTerms.length > 0 && ings.length > 0) {
         matchedCount = ings.filter((ing) => {
-          const ingName = ing.nombre.toLowerCase();
+          const ingName = normalizeIngredientName(ing.nombre);
+          if (!ingName) return false;
           return pantryTerms.some((term) => ingName.includes(term) || term.includes(ingName));
         }).length;
         matchPercent = Math.round((matchedCount / ings.length) * 100);
@@ -57,16 +68,13 @@ export function getRecommendedRecipes(recipes, { pantryText = '', maxTime = 0, o
       };
     })
     .filter((recipe) => {
-      // Si el usuario escribió ingredientes, mostrar solo recetas que usen al menos uno
       if (pantryTerms.length > 0) return recipe._matchedCount > 0;
       return true;
     })
     .sort((a, b) => {
-      // Prioridad 1: mayor coincidencia de ingredientes si hay filtro de despensa
       if (pantryTerms.length > 0 && b._matchPercent !== a._matchPercent) {
         return b._matchPercent - a._matchPercent;
       }
-      // Prioridad 2: recetas que hace más tiempo que no se cocinan
       return b._daysAgo - a._daysAgo;
     });
 }

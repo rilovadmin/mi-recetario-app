@@ -14,7 +14,12 @@ export default function SyncModal({ onClose, onSynced }) {
     e.preventDefault();
     setLoading(true);
     setError('');
-    const config = { owner: owner.trim(), repo: repo.trim(), token: token.trim() };
+
+    const config = {
+      owner: owner.trim(),
+      repo: repo.trim(),
+      token: token.trim()
+    };
 
     try {
       const recipes = await storageService.syncFromGitHub(config);
@@ -42,18 +47,23 @@ export default function SyncModal({ onClose, onSynced }) {
             <Cloud className="w-5 h-5 text-emerald-600" />
             <span>Sincronización con GitHub</span>
           </div>
-          <button onClick={onClose} className="text-stone-400 hover:text-stone-700 cursor-pointer">
+          <button
+            onClick={onClose}
+            className="text-stone-400 hover:text-stone-700 cursor-pointer"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <p className="text-xs text-stone-500 leading-relaxed">
-          Tus recetas se guardarán en un archivo <code className="bg-stone-100 px-1 rounded">recetas.json</code> dentro de tu repositorio privado. Introduce los mismos datos en todos tus dispositivos.
+          Tus recetas, despensa, plan semanal e historial se guardarán en archivos JSON dentro de tu repositorio privado. Introduce los mismos datos en todos tus dispositivos.
         </p>
 
         <form onSubmit={handleConnect} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-stone-700 mb-1">Tu usuario de GitHub</label>
+            <label className="block text-sm font-medium text-stone-700 mb-1">
+              Tu usuario de GitHub
+            </label>
             <input
               type="text"
               required
@@ -65,7 +75,9 @@ export default function SyncModal({ onClose, onSynced }) {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-stone-700 mb-1">Nombre del repositorio</label>
+            <label className="block text-sm font-medium text-stone-700 mb-1">
+              Nombre del repositorio
+            </label>
             <input
               type="text"
               required
@@ -76,7 +88,9 @@ export default function SyncModal({ onClose, onSynced }) {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-stone-700 mb-1">Token de acceso (github_pat_...)</label>
+            <label className="block text-sm font-medium text-stone-700 mb-1">
+              Token de acceso (github_pat_...)
+            </label>
             <input
               type="password"
               required
@@ -102,7 +116,9 @@ export default function SyncModal({ onClose, onSynced }) {
               >
                 <Unlink className="w-3.5 h-3.5" /> Desconectar
               </button>
-            ) : <div />}
+            ) : (
+              <div />
+            )}
 
             <button
               type="submit"

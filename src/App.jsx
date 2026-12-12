@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Plus, Search, Download, Upload, Clock, Users, ChefHat,
-  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History
+  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History, RotateCcw
 } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { pantryService, PANTRY_STATES } from './services/pantryService';
@@ -119,11 +119,11 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [pullAllFromCloud]);
 
-  const syncToCloud = async (updatedList) => {
+  const syncToCloud = async (updatedList, options = {}) => {
     if (!storageService.getGitHubConfig()) return;
     setSyncStatus('syncing');
     try {
-      await storageService.pushToGitHub(updatedList);
+      await storageService.pushToGitHub(updatedList, null, options);
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
@@ -275,7 +275,7 @@ export default function App() {
     setRecipes(updated);
     setSelectedRecipe(null);
     setView('list');
-    await syncToCloud(updated);
+    await syncToCloud(updated, { allowEmpty: updated.length === 0 });
   };
 
   const handleMarkCooked = async (id) => {
@@ -312,6 +312,14 @@ export default function App() {
     e.target.value = '';
   };
 
+  const handleRestoreAutoBackup = async () => {
+    const backup = storageService.getAutoBackup();
+    if (!backup?.recipes?.length) return;
+    storageService.saveAll(backup.recipes);
+    setRecipes(backup.recipes);
+    await syncToCloud(backup.recipes);
+  };
+
   const openRecipeDetail = (recipe) => {
     setSelectedRecipe(recipe);
     setView('detail');
@@ -326,6 +334,8 @@ export default function App() {
   const lowPantryCount = pantryItems.filter(
     (i) => i.estado === PANTRY_STATES.POCO || i.estado === PANTRY_STATES.AGOTADO
   ).length;
+
+  const autoBackup = recipes.length === 0 ? storageService.getAutoBackup() : null;
 
   const filteredRecipes = recipes.filter((r) => {
     const q = search.toLowerCase();
@@ -413,7 +423,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Barra de navegación */}
         <nav className="max-w-5xl mx-auto px-4 flex gap-1 border-t border-stone-100 overflow-x-auto">
           <button
             onClick={() => switchTab('recipes')}
@@ -543,10 +552,24 @@ export default function App() {
             </div>
 
             {filteredRecipes.length === 0 ? (
-              <div className="text-center py-16 bg-white rounded-2xl border border-stone-200">
-                <ChefHat className="w-12 h-12 text-stone-300 mx-auto mb-3" />
+              <div className="text-center py-16 bg-white rounded-2xl border border-stone-200 space-y-3">
+                <ChefHat className="w-12 h-12 text-stone-300 mx-auto" />
                 <p className="text-stone-600 font-medium">Aún no hay recetas que mostrar</p>
-                <p className="text-stone-400 text-sm mt-1">Pulsa "Nueva receta" para añadir la primera o importa una copia JSON.</p>
+                <p className="text-stone-400 text-sm">
+                  Pulsa "Nueva receta" para añadir la primera o importa una copia JSON.
+                </p>
+                {autoBackup?.recipes?.length > 0 && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={handleRestoreAutoBackup}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Restaurar copia local automática ({autoBackup.recipes.length} recetas)
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

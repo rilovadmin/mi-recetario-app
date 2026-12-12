@@ -8,7 +8,12 @@ function getYesterdayStr() {
   return toLocalDateString(d);
 }
 
-export default function HistoryView({ recipes, history, onLogRetroactiveMeal, onDeleteHistoryEntry }) {
+export default function HistoryView({
+  recipes = [],
+  history = [],
+  onLogRetroactiveMeal,
+  onDeleteHistoryEntry
+}) {
   const [fecha, setFecha] = useState(getYesterdayStr);
   const [momento, setMomento] = useState('comida');
   const [recipeId, setRecipeId] = useState('');
@@ -75,14 +80,13 @@ export default function HistoryView({ recipes, history, onLogRetroactiveMeal, on
 
   return (
     <div className="space-y-6">
-      {/* Formulario rápido para anotar comidas pasadas / olvidadas */}
       <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
         <div className="flex items-center gap-2">
           <Calendar className="w-5 h-5 text-emerald-600" />
           <h2 className="font-bold text-lg text-stone-800">Registrar comida pasada o de hoy</h2>
         </div>
 
-        <p className="text-xs text-stone-500">
+        <p className="text-xs text-stone-500 leading-relaxed">
           Si olvidaste marcar un plato hace unos días, regístralo aquí con su fecha real. Actualizará automáticamente tu historial de recomendaciones y los tuppers que te quedan en la nevera.
         </p>
 
@@ -111,7 +115,7 @@ export default function HistoryView({ recipes, history, onLogRetroactiveMeal, on
             </select>
           </div>
 
-          <div className="sm:col-span-7">
+          <div className="sm:col-span-4">
             <label className="block text-xs font-medium text-stone-500 mb-1">Receta</label>
             <select
               required
@@ -119,89 +123,75 @@ export default function HistoryView({ recipes, history, onLogRetroactiveMeal, on
               onChange={(e) => handleSelectRecipe(e.target.value)}
               className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="">-- Seleccionar plato --</option>
+              <option value="">-- Elegir receta --</option>
               {recipes.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.titulo}
-                  {(r.raciones_disponibles || 0) > 0
-                    ? ` (${r.raciones_disponibles} en nevera)`
-                    : ''}
+                  {r.titulo} {(r.raciones_disponibles || 0) > 0 ? `(${r.raciones_disponibles} tuppers)` : ''}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="sm:col-span-4">
-            <label className="block text-xs font-medium text-stone-500 mb-1">¿Cómo lo tomaste?</label>
-            <div className="flex rounded-lg border border-stone-200 overflow-hidden text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setMode('cook')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 cursor-pointer ${
-                  mode === 'cook' ? 'bg-amber-500 text-white' : 'bg-white text-stone-600'
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5" /> Lo cociné ese día
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('tupper')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 cursor-pointer ${
-                  mode === 'tupper' ? 'bg-sky-600 text-white' : 'bg-white text-stone-600'
-                }`}
-              >
-                <Snowflake className="w-3.5 h-3.5" /> Era tupper
-              </button>
-            </div>
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-medium text-stone-500 mb-1">Origen</label>
+            <select
+              value={mode}
+              onChange={(e) => setMode(e.target.value)}
+              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="cook">Cocinado ese día</option>
+              <option value="tupper">Tupper / Sobras</option>
+            </select>
           </div>
 
           {mode === 'cook' && (
-            <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-stone-500 mb-1">Raciones cocinadas</label>
+            <div className="sm:col-span-4">
+              <label className="block text-xs font-medium text-stone-500 mb-1">
+                Raciones cocinadas
+              </label>
               <input
                 type="number"
-                min="1"
-                max="30"
+                min={1}
                 value={racionesCocinadas}
-                onChange={(e) => {
-                  const val = Math.max(1, Number(e.target.value));
-                  setRacionesCocinadas(val);
-                  if (racionesComidas > val) setRacionesComidas(val);
-                }}
-                className="w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
+                onChange={(e) => setRacionesCocinadas(Number(e.target.value) || 1)}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           )}
 
-          <div className={mode === 'cook' ? 'sm:col-span-3' : 'sm:col-span-6'}>
-            <label className="block text-xs font-medium text-stone-500 mb-1">Raciones comidas</label>
+          <div className={mode === 'cook' ? 'sm:col-span-4' : 'sm:col-span-8'}>
+            <label className="block text-xs font-medium text-stone-500 mb-1">
+              Raciones comidas ese día
+            </label>
             <input
               type="number"
-              min="1"
-              max={mode === 'cook' ? racionesCocinadas : 20}
+              min={1}
+              max={mode === 'cook' ? racionesCocinadas : 99}
               value={racionesComidas}
-              onChange={(e) => setRacionesComidas(Math.max(1, Number(e.target.value)))}
-              className="w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
+              onChange={(e) => setRacionesComidas(Number(e.target.value) || 1)}
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 
-          <div className="sm:col-span-2 flex items-end">
+          <div className="sm:col-span-4 flex items-end">
             <button
               type="submit"
-              className="w-full flex items-center justify-center gap-1 px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm font-medium hover:bg-emerald-700 cursor-pointer"
             >
-              <Plus className="w-4 h-4" /> Guardar
+              <Plus className="w-4 h-4" /> Guardar registro
             </button>
           </div>
         </form>
       </div>
 
-      {/* Línea temporal de comidas registradas */}
-      <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+      {/* Línea temporal permanente */}
+      <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-5">
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-emerald-600" />
-            <h2 className="font-bold text-lg text-stone-800">Memoria de comidas ({history.length})</h2>
+            <h2 className="font-bold text-lg text-stone-800">
+              Historial permanente ({history.length})
+            </h2>
           </div>
         </div>
 
@@ -219,7 +209,10 @@ export default function HistoryView({ recipes, history, onLogRetroactiveMeal, on
 
                 <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl overflow-hidden">
                   {items.map((item) => (
-                    <div key={item.id} className="p-3.5 bg-stone-50/40 flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      key={item.id}
+                      className="p-3.5 bg-stone-50/40 flex flex-wrap items-center justify-between gap-2"
+                    >
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-stone-200 text-stone-700">

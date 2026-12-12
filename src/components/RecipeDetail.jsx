@@ -4,7 +4,14 @@ import {
   CheckCircle2, Calendar, Flame, Check, Sun, Snowflake
 } from 'lucide-react';
 
-export default function RecipeDetail({ recipe, onBack, onEdit, onDelete, onMarkCooked, onUpdateStock }) {
+export default function RecipeDetail({
+  recipe,
+  onBack,
+  onEdit,
+  onDelete,
+  onMarkCooked,
+  onUpdateStock
+}) {
   const [raciones, setRaciones] = useState(recipe.raciones_base || 2);
   const [cookingMode, setCookingMode] = useState(false);
   const [wakeLockActive, setWakeLockActive] = useState(false);
@@ -73,7 +80,7 @@ export default function RecipeDetail({ recipe, onBack, onEdit, onDelete, onMarkC
           : 'max-w-3xl bg-white border-stone-200 p-6'
       }`}
     >
-      {/* Cabecera */}
+      {/* Barra superior */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/70 pb-4">
         <button
           onClick={onBack}
@@ -113,7 +120,9 @@ export default function RecipeDetail({ recipe, onBack, onEdit, onDelete, onMarkC
               </button>
               <button
                 onClick={() => {
-                  if (window.confirm('¿Seguro que quieres borrar esta receta?')) onDelete(recipe.id);
+                  if (window.confirm('¿Seguro que quieres borrar esta receta?')) {
+                    onDelete(recipe.id);
+                  }
                 }}
                 className="p-2 rounded-lg text-red-500 hover:bg-red-50 cursor-pointer"
                 title="Eliminar"
@@ -125,81 +134,85 @@ export default function RecipeDetail({ recipe, onBack, onEdit, onDelete, onMarkC
         </div>
       </div>
 
-      {/* Aviso de pantalla activa en Modo Cocina */}
-      {cookingMode && (
-        <div className="flex items-center justify-between bg-amber-100/80 text-amber-900 px-4 py-2.5 rounded-xl text-xs font-medium">
-          <span className="flex items-center gap-1.5">
-            <Sun className="w-4 h-4 text-amber-600" />
-            {wakeLockActive
-              ? 'Pantalla bloqueada para que no se apague mientras cocinas.'
-              : 'Modo lectura ampliada activo. Toca los ingredientes o pasos para marcarlos.'}
-          </span>
-        </div>
-      )}
+      {/* Título, metadatos y control de tuppers */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className={`font-bold text-stone-900 ${cookingMode ? 'text-3xl md:text-4xl' : 'text-2xl md:text-3xl'}`}>
+            {recipe.titulo}
+          </h1>
 
-      {/* Título y metadatos */}
-      <div>
-        <h1 className={`${cookingMode ? 'text-3xl md:text-4xl' : 'text-2xl md:text-3xl'} font-bold text-stone-900`}>
-          {recipe.titulo}
-        </h1>
-        <div className="flex flex-wrap items-center gap-4 mt-3 text-sm text-stone-600">
+          {cookingMode && wakeLockActive && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">
+              <Sun className="w-3.5 h-3.5" /> Pantalla activa
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-sm text-stone-600">
           <span className="flex items-center gap-1">
             <Clock className="w-4 h-4 text-emerald-600" /> {recipe.tiempo_minutos} min
           </span>
           <span className="flex items-center gap-1">
             <Calendar className="w-4 h-4 text-emerald-600" /> Última vez: {ultimaVez}
           </span>
-          <span className="capitalize text-stone-500">Temporada: {recipe.temporada.join(', ')}</span>
+          <span className="capitalize text-stone-500">
+            Temporada: {recipe.temporada.join(', ')}
+          </span>
         </div>
+
+        {/* Control de raciones guardadas en nevera/congelador */}
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-sky-50/80 border border-sky-200/80">
+          <div className="flex items-center gap-2 text-sm text-sky-900">
+            <Snowflake className="w-4 h-4 text-sky-600 flex-shrink-0" />
+            <span>
+              Raciones guardadas en nevera/congelador:{' '}
+              <strong className="font-bold">{stockDisponible}</strong>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={stockDisponible <= 0}
+              onClick={() => onUpdateStock?.(recipe.id, -1)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-800 text-xs font-bold hover:bg-sky-100 disabled:opacity-40 cursor-pointer"
+            >
+              -1 tupper
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateStock?.(recipe.id, 1)}
+              className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-xs font-bold hover:bg-sky-700 cursor-pointer"
+            >
+              +1 tupper
+            </button>
+          </div>
+        </div>
+
+        {recipe.etiquetas?.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {recipe.etiquetas.map((tag) => (
+              <span key={tag} className="px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600 text-xs">
+                #{tag}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Control de raciones ya cocinadas en frigorífico / congelador */}
-      {!cookingMode && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-sky-50/70 border border-sky-200/80 rounded-xl px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <Snowflake className="w-5 h-5 text-sky-600 flex-shrink-0" />
-            <div>
-              <p className="text-sm font-semibold text-sky-950">
-                Raciones listas en nevera / congelador: <span className="text-sky-700">{stockDisponible}</span>
-              </p>
-              <p className="text-xs text-sky-700/80">
-                Suma aquí los tuppers que guardes al cocinar de más o réstalos al comerlos.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 bg-white px-2.5 py-1 rounded-lg border border-sky-200">
-            <button
-              type="button"
-              disabled={stockDisponible === 0}
-              onClick={() => onUpdateStock(recipe.id, -1)}
-              className="px-2 font-bold text-sky-700 disabled:opacity-30 cursor-pointer"
-              title="Restar 1 ración consumida"
-            >
-              -1
-            </button>
-            <span className="text-xs font-bold text-stone-700 w-14 text-center">
-              {stockDisponible} tuppers
-            </span>
-            <button
-              type="button"
-              onClick={() => onUpdateStock(recipe.id, 1)}
-              className="px-2 font-bold text-sky-700 cursor-pointer"
-              title="Añadir 1 ración guardada"
-            >
-              +1
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Escalador de raciones + Ingredientes */}
-      <div className="bg-white rounded-xl border border-stone-200/80 p-5 space-y-4">
+      <div className="bg-stone-50 rounded-xl p-5 space-y-4 border border-stone-200/60">
         <div className="flex items-center justify-between">
-          <h2 className={`font-bold text-stone-800 ${cookingMode ? 'text-xl' : 'text-base'}`}>
-            Ingredientes
-          </h2>
-          <div className="flex items-center gap-2 bg-stone-50 px-3 py-1.5 rounded-lg border border-stone-200">
+          <div>
+            <h2 className={`font-bold text-stone-800 ${cookingMode ? 'text-xl' : 'text-base'}`}>
+              Ingredientes
+            </h2>
+            {cookingMode && (
+              <p className="text-xs text-stone-500">Toca cada ingrediente para ir tachándolo</p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 bg-white px-3 py-1 rounded-lg border border-stone-200">
             <Users className="w-4 h-4 text-emerald-600" />
             <button
               onClick={() => setRaciones(Math.max(1, raciones - 1))}
@@ -217,7 +230,7 @@ export default function RecipeDetail({ recipe, onBack, onEdit, onDelete, onMarkC
           </div>
         </div>
 
-        <ul className="divide-y divide-stone-100">
+        <ul className="divide-y divide-stone-200/70">
           {recipe.ingredientes.map((ing, idx) => {
             const done = !!checkedIngs[idx];
             return (

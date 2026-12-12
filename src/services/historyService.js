@@ -47,12 +47,17 @@ export function getCycleDays(weekStartStr) {
 
 export const historyService = {
   getAll() {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    return raw ? JSON.parse(raw) : [];
+    try {
+      const raw = localStorage.getItem(HISTORY_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   },
 
   saveAll(entries) {
-    const sorted = [...entries].sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const sorted = [...entries].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
     localStorage.setItem(HISTORY_KEY, JSON.stringify(sorted));
     return sorted;
   },

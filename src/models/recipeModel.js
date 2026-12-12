@@ -7,7 +7,7 @@ export const createEmptyRecipe = () => ({
   tiempo_minutos: 30,
   temporada: ['todas'],
   raciones_base: 2,
-  raciones_disponibles: 0, // Raciones ya cocinadas guardadas en frigorífico/congelador
+  raciones_disponibles: 0,
   ingredientes: [
     { nombre: '', cantidad: 1, unidad: 'ud', categoria: 'despensa' }
   ],
@@ -18,7 +18,22 @@ export const createEmptyRecipe = () => ({
 
 export const normalizeRecipe = (recipe) => ({
   ...recipe,
-  raciones_base: Number(recipe.raciones_base) || 2,
+  id: recipe.id || crypto.randomUUID(),
+  schema_version: 2,
+  titulo: (recipe.titulo || '').toString(),
+  fecha_creacion: recipe.fecha_creacion || new Date().toISOString().split('T')[0],
+  historial_cocinado: Array.isArray(recipe.historial_cocinado) ? recipe.historial_cocinado : [],
+  tiempo_minutos: Math.max(1, Number(recipe.tiempo_minutos) || 30),
+  temporada:
+    Array.isArray(recipe.temporada) && recipe.temporada.length > 0
+      ? recipe.temporada
+      : ['todas'],
+  raciones_base: Math.max(1, Number(recipe.raciones_base) || 2),
   raciones_disponibles: Math.max(0, Number(recipe.raciones_disponibles) || 0),
-  historial_cocinado: Array.isArray(recipe.historial_cocinado) ? recipe.historial_cocinado : []
+  ingredientes: Array.isArray(recipe.ingredientes) ? recipe.ingredientes : [],
+  pasos: Array.isArray(recipe.pasos) ? recipe.pasos : [],
+  etiquetas: Array.isArray(recipe.etiquetas) ? recipe.etiquetas : [],
+  extras: recipe.extras && typeof recipe.extras === 'object' && !Array.isArray(recipe.extras)
+    ? recipe.extras
+    : {}
 });

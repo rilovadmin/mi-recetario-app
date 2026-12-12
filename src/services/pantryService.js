@@ -21,8 +21,13 @@ export function normalizeIngredientName(str) {
 
 export const pantryService = {
   getAll() {
-    const raw = localStorage.getItem(PANTRY_KEY);
-    return raw ? JSON.parse(raw) : [];
+    try {
+      const raw = localStorage.getItem(PANTRY_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   },
 
   saveAll(items) {
@@ -30,7 +35,7 @@ export const pantryService = {
   },
 
   addItem({ nombre, categoria = 'despensa', estado = PANTRY_STATES.TENGO }) {
-    const cleanName = nombre.trim();
+    const cleanName = (nombre || '').trim();
     const normalizedTarget = normalizeIngredientName(cleanName);
     if (!normalizedTarget) return this.getAll();
 
