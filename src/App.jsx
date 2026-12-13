@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Plus, Search, Download, Upload, Clock, Users, ChefHat,
-  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History, RotateCcw
+  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History
 } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { pantryService, PANTRY_STATES } from './services/pantryService';
@@ -119,11 +119,11 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [pullAllFromCloud]);
 
-  const syncToCloud = async (updatedList, options = {}) => {
+  const syncToCloud = async (updatedList) => {
     if (!storageService.getGitHubConfig()) return;
     setSyncStatus('syncing');
     try {
-      await storageService.pushToGitHub(updatedList, null, options);
+      await storageService.pushToGitHub(updatedList);
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
@@ -227,7 +227,14 @@ export default function App() {
     );
   };
 
-  const handleLogRetroactiveMeal = ({ fecha, momento, recipe, mode, racionesCocinadas, racionesComidas }) => {
+  const handleLogRetroactiveMeal = ({
+    fecha,
+    momento,
+    recipe,
+    mode,
+    racionesCocinadas,
+    racionesComidas
+  }) => {
     const isCook = mode === 'cook';
     const stockDelta = isCook
       ? Math.max(0, racionesCocinadas - racionesComidas)
@@ -275,7 +282,7 @@ export default function App() {
     setRecipes(updated);
     setSelectedRecipe(null);
     setView('list');
-    await syncToCloud(updated, { allowEmpty: updated.length === 0 });
+    await syncToCloud(updated);
   };
 
   const handleMarkCooked = async (id) => {
@@ -312,14 +319,6 @@ export default function App() {
     e.target.value = '';
   };
 
-  const handleRestoreAutoBackup = async () => {
-    const backup = storageService.getAutoBackup();
-    if (!backup?.recipes?.length) return;
-    storageService.saveAll(backup.recipes);
-    setRecipes(backup.recipes);
-    await syncToCloud(backup.recipes);
-  };
-
   const openRecipeDetail = (recipe) => {
     setSelectedRecipe(recipe);
     setView('detail');
@@ -334,8 +333,6 @@ export default function App() {
   const lowPantryCount = pantryItems.filter(
     (i) => i.estado === PANTRY_STATES.POCO || i.estado === PANTRY_STATES.AGOTADO
   ).length;
-
-  const autoBackup = recipes.length === 0 ? storageService.getAutoBackup() : null;
 
   const filteredRecipes = recipes.filter((r) => {
     const q = search.toLowerCase();
@@ -357,7 +354,8 @@ export default function App() {
             <span className="font-bold text-xl tracking-tight">Mi Recetario</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Estado de sincronización con GitHub */}
             <div className="flex items-center">
               <button
                 onClick={() => setShowSyncModal(true)}
@@ -366,31 +364,41 @@ export default function App() {
                 } ${
                   syncStatus === 'synced'
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : syncStatus === 'syncing'
+                    ? 'border-amber-200 bg-amber-50 text-amber-700'
                     : syncStatus === 'error'
                     ? 'border-red-200 bg-red-50 text-red-700'
-                    : 'border-stone-200 text-stone-700 hover:bg-stone-50'
+                    : 'border-stone-200 text-stone-600 hover:bg-stone-50'
                 }`}
-                title="Configurar sincronización en la nube"
+                title="Configurar sincronización en GitHub"
               >
-                {syncStatus === 'syncing' && <RefreshCw className="w-4 h-4 animate-spin" />}
-                {syncStatus === 'synced' && <Cloud className="w-4 h-4" />}
-                {(syncStatus === 'disconnected' || syncStatus === 'error') && <CloudOff className="w-4 h-4" />}
+                {syncStatus === 'disconnected' || syncStatus === 'error' ? (
+                  <CloudOff className="w-4 h-4" />
+                ) : (
+                  <Cloud className="w-4 h-4" />
+                )}
                 <span className="hidden sm:inline">
-                  {syncStatus === 'syncing' && 'Sincronizando...'}
-                  {syncStatus === 'synced' && 'Sincronizado'}
-                  {syncStatus === 'error' && 'Reintentar'}
-                  {syncStatus === 'disconnected' && 'Conectar nube'}
+                  {syncStatus === 'synced'
+                    ? 'Sincronizado'
+                    : syncStatus === 'syncing'
+                    ? 'Sincronizando...'
+                    : syncStatus === 'error'
+                    ? 'Error de nube'
+                    : 'Conectar nube'}
                 </span>
               </button>
 
               {syncStatus !== 'disconnected' && (
                 <button
+                  type="button"
                   onClick={pullAllFromCloud}
                   disabled={syncStatus === 'syncing'}
-                  className="px-2.5 py-2 rounded-r-lg border border-l-0 border-stone-200 bg-white text-stone-600 hover:bg-stone-50 disabled:opacity-50 cursor-pointer"
-                  title="Forzar sincronización ahora"
+                  className="px-2 py-2 border border-l-0 border-stone-200 bg-white text-stone-600 hover:bg-stone-50 rounded-r-lg cursor-pointer disabled:opacity-50"
+                  title="Actualizar datos desde GitHub ahora"
                 >
-                  <RefreshCw className={`w-4 h-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`w-4 h-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                  />
                 </button>
               )}
             </div>
@@ -401,7 +409,7 @@ export default function App() {
               title="Descargar copia de seguridad JSON"
             >
               <Download className="w-4 h-4" />
-              <span className="hidden sm:inline">Exportar</span>
+              <span className="hidden md:inline">Exportar</span>
             </button>
 
             <button
@@ -410,12 +418,22 @@ export default function App() {
               title="Restaurar desde archivo JSON"
             >
               <Upload className="w-4 h-4" />
-              <span className="hidden sm:inline">Importar</span>
+              <span className="hidden md:inline">Importar</span>
             </button>
-            <input ref={fileInputRef} type="file" accept=".json" onChange={handleImport} className="hidden" />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json"
+              onChange={handleImport}
+              className="hidden"
+            />
 
             <button
-              onClick={() => { setSelectedRecipe(null); setView('form'); }}
+              onClick={() => {
+                setSelectedRecipe(null);
+                setActiveTab('recipes');
+                setView('form');
+              }}
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Nueva receta
@@ -423,32 +441,36 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="max-w-5xl mx-auto px-4 flex gap-1 border-t border-stone-100 overflow-x-auto">
+        {/* Barra de pestañas principal */}
+        <nav className="max-w-5xl mx-auto px-4 flex gap-1 overflow-x-auto border-t border-stone-100">
           <button
+            type="button"
             onClick={() => switchTab('recipes')}
-            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === 'recipes' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
             }`}
           >
-            <BookOpen className="w-4 h-4" /> Recetario ({recipes.length})
+            <BookOpen className="w-4 h-4" /> Recetas ({recipes.length})
           </button>
 
           <button
+            type="button"
             onClick={() => switchTab('recommendations')}
-            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === 'recommendations' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
             }`}
           >
-            <Sparkles className="w-4 h-4" /> Recomendaciones
+            <Sparkles className="w-4 h-4" /> Sugerencias
           </button>
 
           <button
+            type="button"
             onClick={() => switchTab('weekend')}
-            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === 'weekend' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -458,8 +480,9 @@ export default function App() {
           </button>
 
           <button
+            type="button"
             onClick={() => switchTab('pantry')}
-            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === 'pantry' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -474,8 +497,9 @@ export default function App() {
           </button>
 
           <button
+            type="button"
             onClick={() => switchTab('history')}
-            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === 'history' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -486,6 +510,7 @@ export default function App() {
         </nav>
       </header>
 
+      {/* Contenido principal */}
       <main className="max-w-5xl mx-auto px-4 pt-6">
         {view === 'form' && (
           <RecipeForm
@@ -498,8 +523,14 @@ export default function App() {
         {view === 'detail' && selectedRecipe && (
           <RecipeDetail
             recipe={selectedRecipe}
-            onBack={() => { setView('list'); setSelectedRecipe(null); }}
-            onEdit={(rec) => { setSelectedRecipe(rec); setView('form'); }}
+            onBack={() => {
+              setView('list');
+              setSelectedRecipe(null);
+            }}
+            onEdit={(rec) => {
+              setSelectedRecipe(rec);
+              setView('form');
+            }}
             onDelete={handleDeleteRecipe}
             onMarkCooked={handleMarkCooked}
             onUpdateStock={handleUpdateStock}
@@ -531,10 +562,10 @@ export default function App() {
 
         {view === 'list' && activeTab === 'history' && (
           <HistoryView
-            recipes={recipes}
             history={history}
-            onLogRetroactiveMeal={handleLogRetroactiveMeal}
-            onDeleteHistoryEntry={handleDeleteHistoryEntry}
+            recipes={recipes}
+            onLogMeal={handleLogRetroactiveMeal}
+            onDeleteEntry={handleDeleteHistoryEntry}
           />
         )}
 
@@ -552,24 +583,12 @@ export default function App() {
             </div>
 
             {filteredRecipes.length === 0 ? (
-              <div className="text-center py-16 bg-white rounded-2xl border border-stone-200 space-y-3">
-                <ChefHat className="w-12 h-12 text-stone-300 mx-auto" />
+              <div className="text-center py-16 bg-white rounded-2xl border border-stone-200">
+                <ChefHat className="w-12 h-12 text-stone-300 mx-auto mb-3" />
                 <p className="text-stone-600 font-medium">Aún no hay recetas que mostrar</p>
-                <p className="text-stone-400 text-sm">
+                <p className="text-stone-400 text-sm mt-1">
                   Pulsa "Nueva receta" para añadir la primera o importa una copia JSON.
                 </p>
-                {autoBackup?.recipes?.length > 0 && (
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={handleRestoreAutoBackup}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Restaurar copia local automática ({autoBackup.recipes.length} recetas)
-                    </button>
-                  </div>
-                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -581,7 +600,9 @@ export default function App() {
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-bold text-lg text-stone-900 line-clamp-2">{recipe.titulo}</h3>
+                        <h3 className="font-bold text-lg text-stone-900 line-clamp-2">
+                          {recipe.titulo}
+                        </h3>
                         {(recipe.raciones_disponibles || 0) > 0 && (
                           <span
                             className="flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-xs font-bold"
@@ -592,15 +613,24 @@ export default function App() {
                         )}
                       </div>
                       <div className="flex items-center gap-4 mt-2 text-xs text-stone-500">
-                        <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {recipe.tiempo_minutos} min</span>
-                        <span className="flex items-center gap-1"><Users className="w-3.5 h-3.5" /> {recipe.raciones_base} rac.</span>
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" /> {recipe.tiempo_minutos} min
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Users className="w-3.5 h-3.5" /> {recipe.raciones_base} rac.
+                        </span>
                       </div>
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-stone-100 flex items-center justify-between text-xs">
                       <div className="flex flex-wrap gap-1">
                         {recipe.etiquetas?.slice(0, 2).map((tag) => (
-                          <span key={tag} className="px-2 py-0.5 rounded bg-stone-100 text-stone-600">#{tag}</span>
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded bg-stone-100 text-stone-600"
+                          >
+                            #{tag}
+                          </span>
                         ))}
                       </div>
                       <span className="text-stone-400">

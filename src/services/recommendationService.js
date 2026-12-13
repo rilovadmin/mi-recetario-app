@@ -1,11 +1,9 @@
-import { normalizeIngredientName } from './pantryService';
-
 export function getCurrentSeason(date = new Date()) {
-  const month = date.getMonth(); // 0 = Enero ... 11 = Diciembre
-  if (month === 11 || month <= 1) return 'invierno';
-  if (month >= 2 && month <= 4) return 'primavera';
-  if (month >= 5 && month <= 7) return 'verano';
-  return 'otoño';
+  const month = date.getMonth() + 1;
+  if (month >= 3 && month <= 5) return 'primavera';
+  if (month >= 6 && month <= 8) return 'verano';
+  if (month >= 9 && month <= 11) return 'otoño';
+  return 'invierno';
 }
 
 export function getDaysSinceLastCooked(recipe) {
@@ -20,18 +18,18 @@ export function getDaysSinceLastCooked(recipe) {
   const lastDate = new Date(y, m - 1, d);
   const now = new Date();
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diffMs = todayMidnight - lastDate;
-  return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+  const diffDays = Math.floor((todayMidnight - lastDate) / (1000 * 60 * 60 * 24));
+  return Math.max(0, diffDays);
 }
 
 export function getRecommendedRecipes(
-  recipes = [],
+  recipes,
   { pantryText = '', maxTime = 0, onlyCurrentSeason = false } = {}
 ) {
   const currentSeason = getCurrentSeason();
   const pantryTerms = pantryText
     .split(',')
-    .map((item) => normalizeIngredientName(item))
+    .map((item) => item.trim().toLowerCase())
     .filter(Boolean);
 
   return recipes
@@ -47,14 +45,14 @@ export function getRecommendedRecipes(
     })
     .map((recipe) => {
       const daysAgo = getDaysSinceLastCooked(recipe);
+      const availableTuppers = Math.max(0, Number(recipe.raciones_disponibles) || 0);
       const ings = recipe.ingredientes || [];
       let matchPercent = null;
       let matchedCount = 0;
 
       if (pantryTerms.length > 0 && ings.length > 0) {
         matchedCount = ings.filter((ing) => {
-          const ingName = normalizeIngredientName(ing.nombre);
-          if (!ingName) return false;
+          const ingName = (ing.nombre || '').toLowerCase();
           return pantryTerms.some((term) => ingName.includes(term) || term.includes(ingName));
         }).length;
         matchPercent = Math.round((matchedCount / ings.length) * 100);
@@ -63,6 +61,7 @@ export function getRecommendedRecipes(
       return {
         ...recipe,
         _daysAgo: daysAgo,
+        _availableTuppers: availableTuppers,
         _matchPercent: matchPercent,
         _matchedCount: matchedCount
       };
@@ -72,9 +71,21 @@ export function getRecommendedRecipes(
       return true;
     })
     .sort((a, b) => {
+      // 1. Mayor coincidencia de ingredientes si hay filtro de búsqueda
       if (pantryTerms.length > 0 && b._matchPercent !== a._matchPercent) {
         return b._matchPercent - a._matchPercent;
       }
+      // 2. Priorizar siempre recetas SIN tuppers frente a las que ya tienen tuppers en nevera
+      const aHasTuppers = a._availableTuppers > 0 ? 1 : 0;
+      const bHasTuppers = b._availableTuppers > 0 ? 1 : 0;
+      if (aHasTuppers !== bHasTuppers) {
+        return aHasTuppers - bHasTuppers;
+      }
+      // 3. Si ambas tienen tuppers, priorizar la que tenga menos tuppers restantes
+      if (a._availableTuppers !== b._availableTuppers) {
+        return a._availableTuppers - b._availableTuppers;
+      }
+      // 4. Recetas que hace más días que no se cocinan
       return b._daysAgo - a._daysAgo;
     });
 }

@@ -82,7 +82,7 @@ export default function WeekendPlanner({
     try {
       localStorage.setItem(CHECKED_KEY, JSON.stringify(toPlainObject(checkedItems)));
     } catch {
-      // Ignorar si el almacenamiento está lleno
+      // Ignorar si el almacenamiento local está lleno
     }
   }, [checkedItems]);
 
@@ -267,50 +267,36 @@ export default function WeekendPlanner({
     setCheckedItems({});
   };
 
-  // Cálculo de la lista de la compra cruzada con Despensa
+  // --- LISTA DE LA COMPRA INTELIGENTE ---
   const { shoppingByCategory, coveredByPantry } = (() => {
     const aggregated = {};
-    const coveredMap = {};
-    const seenNormalizedNames = new Set();
 
+    // 1. Sumar ingredientes de todos los platos pendientes en modo "Cocinar"
     for (const slot of allSlots) {
       const dishes = getSlotDishes(safeSlots[slot.key]);
+      for (const entry of dishes) {
+        if (entry.completed || entry.mode !== 'cook') continue;
 
-      for (const dish of dishes) {
-        if (dish.mode !== 'cook' || dish.completed) continue;
-
-        const recipe = safeRecipes.find((r) => r.id === dish.recipeId);
+        const recipe = safeRecipes.find((r) => r.id === entry.recipeId);
         if (!recipe) continue;
 
-        const factor = dish.racionesCocinar / (recipe.raciones_base || 1);
+        const factor = entry.racionesCocinar / (recipe.raciones_base || 1);
 
         for (const ing of recipe.ingredientes || []) {
-          const cleanName = (ing.nombre || '').trim();
-          const normName = normalizeIngredientName(cleanName);
+          const normName = normalizeIngredientName(ing.nombre);
           if (!normName) continue;
 
-          const pantryMatch = pantryService.findMatch(cleanName, safePantry);
-
-          if (pantryMatch && pantryMatch.estado === PANTRY_STATES.TENGO) {
-            coveredMap[normName] = {
-              nombre: pantryMatch.nombre,
-              categoria: pantryMatch.categoria || ing.categoria || 'despensa'
-            };
-            continue;
-          }
-
-          seenNormalizedNames.add(normName);
           const key = `${normName}__${ing.unidad}`;
-
           if (!aggregated[key]) {
             aggregated[key] = {
               key,
-              nombre: cleanName,
+              normName,
+              nombre: ing.nombre.trim(),
               unidad: ing.unidad,
-              categoria: ing.categoria || pantryMatch?.categoria || 'otros',
+              categoria: ing.categoria || 'otros',
               cantidad: 0,
-              pantryStatus: pantryMatch ? pantryMatch.estado : null,
-              inPantry: !!pantryMatch
+              fromRecipe: true,
+              pantryStatus: null
             };
           }
           aggregated[key].cantidad += (Number(ing.cantidad) || 0) * factor;
@@ -318,45 +304,64 @@ export default function WeekendPlanner({
       }
     }
 
-    // Añadir básicos de despensa marcados como "Queda poco" o "Agotado"
-    for (const item of safePantry) {
-      if (item.estado === PANTRY_STATES.POCO || item.estado === PANTRY_STATES.AGOTADO) {
-        const normName = normalizeIngredientName(item.nombre);
-        if (!seenNormalizedNames.has(normName)) {
-          const key = `${normName}__reponer`;
-          aggregated[key] = {
-            key,
-            nombre: item.nombre,
+    const toBuyList = [];
+    const coveredList = [];
+    const includedNormalizedNames = new Set();
+
+    // 2. Filtrar contra Despensa:
+    //    - Si coincide en Despensa y está en "Tengo" -> NO sale en lista de compra (va a coveredByPantry).
+    //    - Si NO está en Despensa o está en "Agotado" / "Queda poco" -> SÍ sale en lista de compra.
+    for (const item of Object.values(aggregated)) {
+      includedNormalizedNames.add(item.normName);
+      const pantryMatch = pantryService.findMatch(item.nombre, safePantry);
+
+      if (pantryMatch && pantryMatch.estado === PANTRY_STATES.TENGO) {
+        coveredList.push(item);
+      } else {
+        toBuyList.push({
+          ...item,
+          inPantry: !!pantryMatch,
+          pantryStatus: pantryMatch ? pantryMatch.estado : null
+        });
+      }
+    }
+
+    // 3. Añadir ingredientes de Despensa marcados como "Agotado" o "Queda poco" aunque no estén en recetas
+    for (const pItem of safePantry) {
+      if (pItem.estado === PANTRY_STATES.POCO || pItem.estado === PANTRY_STATES.AGOTADO) {
+        const normName = normalizeIngredientName(pItem.nombre);
+        if (!includedNormalizedNames.has(normName)) {
+          toBuyList.push({
+            key: `pantry_${pItem.id}`,
+            normName,
+            nombre: pItem.nombre.trim(),
             unidad: 'reponer',
-            categoria: item.categoria || 'despensa',
+            categoria: pItem.categoria || 'despensa',
             cantidad: 0,
-            pantryStatus: item.estado,
-            inPantry: true
-          };
+            fromRecipe: false,
+            inPantry: true,
+            pantryStatus: pItem.estado
+          });
         }
       }
     }
 
+    // 4. Agrupar por sección del supermercado
     const grouped = {};
-    for (const item of Object.values(aggregated)) {
+    for (const item of toBuyList) {
       if (!grouped[item.categoria]) grouped[item.categoria] = [];
       grouped[item.categoria].push(item);
     }
 
-    return {
-      shoppingByCategory: grouped,
-      coveredByPantry: Object.values(coveredMap)
-    };
+    return { shoppingByCategory: grouped, coveredByPantry: coveredList };
   })();
-
-  const formatQty = (num) => {
-    if (!num) return '';
-    return Number.isInteger(num) ? num : num.toFixed(1).replace('.0', '');
-  };
 
   const handleToggleCheck = (item) => {
     const nextChecked = !checkedItems[item.key];
-    setCheckedItems((prev) => ({ ...prev, [item.key]: nextChecked }));
+    setCheckedItems({
+      ...checkedItems,
+      [item.key]: nextChecked
+    });
 
     if (
       nextChecked &&
@@ -377,18 +382,15 @@ export default function WeekendPlanner({
     onUpdatePantry?.(updatedPantry);
   };
 
-  const hasShoppingItems = Object.keys(shoppingByCategory).length > 0;
-  const totalAssignedDishes = Object.values(safeSlots).reduce(
-    (sum, slot) => sum + getSlotDishes(slot).length,
-    0
-  );
+  const formatQty = (num) => (Number.isInteger(num) ? num : Number(num.toFixed(1)));
+  const hasItemsToBuy = Object.keys(shoppingByCategory).length > 0;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Columna izquierda: Calendario semanal (Sábado a Viernes) */}
+      {/* Columna izquierda: Planificador Semanal (Sábado a Viernes) */}
       <div className="lg:col-span-7 space-y-4">
         <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3">
             <div>
               <div className="flex items-center gap-2">
                 <CalendarDays className="w-5 h-5 text-emerald-600" />
@@ -433,7 +435,8 @@ export default function WeekendPlanner({
               >
                 <div className="flex items-center justify-between">
                   <h3 className="font-bold text-sm text-stone-800">
-                    {day.label} <span className="font-normal text-stone-400">· {day.shortDate}</span>
+                    {day.label}{' '}
+                    <span className="font-normal text-stone-400">· {day.shortDate}</span>
                   </h3>
                 </div>
 
@@ -474,207 +477,258 @@ export default function WeekendPlanner({
                               <option key={r.id} value={r.id}>
                                 {r.titulo}
                                 {(r.raciones_disponibles || 0) > 0
-                                  ? ` (${r.raciones_disponibles} tuppers)`
+                                  ? ` (${r.raciones_disponibles} en nevera)`
                                   : ''}
                               </option>
                             ))}
                           </select>
                         )}
 
-                        {dishes.map((dish, dishIdx) => {
-                          const recipe = safeRecipes.find((r) => r.id === dish.recipeId);
-                          const stock = recipe?.raciones_disponibles || 0;
-                          const sobrantes =
-                            dish.mode === 'cook'
-                              ? Math.max(0, dish.racionesCocinar - dish.racionesComer)
+                        {dishes.map((entry, idx) => {
+                          const assignedRecipe = safeRecipes.find(
+                            (r) => r.id === entry.recipeId
+                          );
+                          const stockDisponible = assignedRecipe?.raciones_disponibles || 0;
+                          const sobrasCalculadas =
+                            entry.mode === 'cook'
+                              ? Math.max(0, entry.racionesCocinar - entry.racionesComer)
                               : 0;
 
                           return (
                             <div
-                              key={dish.uid}
-                              className={`rounded-lg border p-2.5 space-y-2 ${
-                                dish.completed
-                                  ? 'bg-emerald-50/50 border-emerald-200'
-                                  : 'bg-stone-50/70 border-stone-200/80'
+                              key={entry.uid}
+                              className={`p-2.5 rounded-lg border space-y-2 transition-colors ${
+                                entry.completed
+                                  ? 'bg-emerald-50/60 border-emerald-200'
+                                  : 'bg-stone-50/60 border-stone-200/80'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  {dishes.length > 1 && (
-                                    <span className="flex-shrink-0 text-[11px] font-bold px-1.5 py-0.5 rounded bg-stone-200 text-stone-700">
-                                      {dishIdx + 1}º
-                                    </span>
-                                  )}
+                              <div className="flex items-center gap-2">
+                                {dishes.length > 1 && (
+                                  <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-stone-200 text-stone-700">
+                                    {idx + 1}º
+                                  </span>
+                                )}
 
-                                  {dish.completed ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => recipe && onSelectRecipe?.(recipe)}
-                                      className="font-semibold text-sm text-stone-800 hover:text-emerald-700 truncate text-left cursor-pointer"
-                                    >
-                                      {recipe?.titulo || 'Receta eliminada'}
-                                    </button>
-                                  ) : (
-                                    <select
-                                      value={dish.recipeId}
-                                      onChange={(e) =>
-                                        changeDishRecipe(slotKey, dish.uid, e.target.value)
-                                      }
-                                      className="w-full rounded-md border border-stone-300 bg-white px-2 py-1 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                                    >
-                                      {safeRecipes.map((r) => (
-                                        <option key={r.id} value={r.id}>
-                                          {r.titulo}
-                                          {(r.raciones_disponibles || 0) > 0
-                                            ? ` (${r.raciones_disponibles} tuppers)`
-                                            : ''}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  )}
-                                </div>
+                                <select
+                                  disabled={entry.completed}
+                                  value={entry.recipeId}
+                                  onChange={(e) =>
+                                    changeDishRecipe(slotKey, entry.uid, e.target.value)
+                                  }
+                                  className="flex-1 min-w-0 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-sm disabled:opacity-65 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                >
+                                  {safeRecipes.map((r) => (
+                                    <option key={r.id} value={r.id}>
+                                      {r.titulo}
+                                      {(r.raciones_disponibles || 0) > 0
+                                        ? ` (${r.raciones_disponibles} en nevera)`
+                                        : ''}
+                                    </option>
+                                  ))}
+                                </select>
 
-                                <div className="flex items-center gap-1.5 flex-shrink-0">
-                                  {recipe && !dish.completed && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onSelectRecipe?.(recipe)}
-                                      className="text-xs text-emerald-700 hover:underline px-1 cursor-pointer"
-                                    >
-                                      Ver
-                                    </button>
-                                  )}
+                                {assignedRecipe && (
                                   <button
                                     type="button"
-                                    onClick={() => removeDishFromSlot(slotKey, dish.uid)}
-                                    className="p-1 text-stone-400 hover:text-red-500 cursor-pointer"
-                                    title="Quitar plato"
+                                    onClick={() => onSelectRecipe?.(assignedRecipe)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-600 hover:bg-stone-50 cursor-pointer"
                                   >
-                                    <X className="w-4 h-4" />
+                                    Ver
                                   </button>
-                                </div>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => removeDishFromSlot(slotKey, entry.uid)}
+                                  className="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                                  title="Quitar plato"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
                               </div>
 
-                              {recipe && (
-                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                                  {/* Selector Cocinar vs Tupper */}
-                                  <div className="flex items-center gap-1.5">
-                                    <div className="inline-flex rounded-md border border-stone-200 overflow-hidden bg-white">
+                              {/* Controles Cocinar vs Tupper y raciones */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-stone-200/60">
+                                <div className="flex rounded-md border border-stone-200 overflow-hidden font-medium">
+                                  <button
+                                    type="button"
+                                    disabled={entry.completed}
+                                    onClick={() =>
+                                      updateDishField(slotKey, entry.uid, { mode: 'cook' })
+                                    }
+                                    className={`flex items-center gap-1 px-2 py-1 cursor-pointer ${
+                                      entry.mode === 'cook'
+                                        ? 'bg-amber-500 text-white'
+                                        : 'bg-white text-stone-600'
+                                    }`}
+                                  >
+                                    <Flame className="w-3 h-3" /> Cocinar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={entry.completed}
+                                    onClick={() =>
+                                      updateDishField(slotKey, entry.uid, { mode: 'tupper' })
+                                    }
+                                    className={`flex items-center gap-1 px-2 py-1 cursor-pointer ${
+                                      entry.mode === 'tupper'
+                                        ? 'bg-sky-600 text-white'
+                                        : 'bg-white text-stone-600'
+                                    }`}
+                                  >
+                                    <Snowflake className="w-3 h-3" /> Tupper ({stockDisponible})
+                                  </button>
+                                </div>
+
+                                {entry.mode === 'cook' ? (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <div className="flex items-center gap-1 bg-white px-2 py-0.5 rounded border border-stone-200">
+                                      <span className="text-stone-500">Cocinar:</span>
                                       <button
                                         type="button"
-                                        disabled={dish.completed}
+                                        disabled={entry.completed}
                                         onClick={() =>
-                                          updateDishField(slotKey, dish.uid, { mode: 'cook' })
+                                          updateDishField(slotKey, entry.uid, {
+                                            racionesCocinar: Math.max(1, entry.racionesCocinar - 1)
+                                          })
                                         }
-                                        className={`flex items-center gap-1 px-2 py-1 font-semibold cursor-pointer ${
-                                          dish.mode === 'cook'
-                                            ? 'bg-amber-500 text-white'
-                                            : 'text-stone-600 hover:bg-stone-50'
-                                        }`}
+                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
                                       >
-                                        <Flame className="w-3 h-3" /> Cocinar
+                                        -
                                       </button>
+                                      <span className="font-bold">{entry.racionesCocinar}</span>
                                       <button
                                         type="button"
-                                        disabled={dish.completed}
+                                        disabled={entry.completed}
                                         onClick={() =>
-                                          updateDishField(slotKey, dish.uid, { mode: 'tupper' })
+                                          updateDishField(slotKey, entry.uid, {
+                                            racionesCocinar: entry.racionesCocinar + 1
+                                          })
                                         }
-                                        className={`flex items-center gap-1 px-2 py-1 font-semibold cursor-pointer ${
-                                          dish.mode === 'tupper'
-                                            ? 'bg-sky-600 text-white'
-                                            : 'text-stone-600 hover:bg-stone-50'
-                                        }`}
+                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
                                       >
-                                        <Snowflake className="w-3 h-3" /> Tupper
+                                        +
                                       </button>
                                     </div>
 
-                                    {stock > 0 && (
-                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-bold">
-                                        <Snowflake className="w-3 h-3" /> {stock}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {/* Controles de raciones */}
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    {dish.mode === 'cook' && (
-                                      <label className="flex items-center gap-1 text-stone-600">
-                                        <span>Cocinar:</span>
-                                        <input
-                                          type="number"
-                                          min={1}
-                                          max={30}
-                                          disabled={dish.completed}
-                                          value={dish.racionesCocinar}
-                                          onChange={(e) =>
-                                            updateDishField(slotKey, dish.uid, {
-                                              racionesCocinar: Math.max(
-                                                1,
-                                                Number(e.target.value) || 1
-                                              )
-                                            })
-                                          }
-                                          className="w-11 rounded border border-stone-300 bg-white px-1.5 py-0.5 text-center font-bold"
-                                        />
-                                      </label>
-                                    )}
-
-                                    <label className="flex items-center gap-1 text-stone-600">
-                                      <Users className="w-3.5 h-3.5 text-stone-400" />
+                                    <div className="flex items-center gap-1 bg-white px-2 py-0.5 rounded border border-stone-200">
+                                      <Users className="w-3 h-3 text-emerald-600" />
                                       <span>Comer:</span>
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        max={dish.mode === 'cook' ? dish.racionesCocinar : 30}
-                                        disabled={dish.completed}
-                                        value={dish.racionesComer}
-                                        onChange={(e) =>
-                                          updateDishField(slotKey, dish.uid, {
-                                            racionesComer: Math.max(1, Number(e.target.value) || 1)
+                                      <button
+                                        type="button"
+                                        disabled={entry.completed}
+                                        onClick={() =>
+                                          updateDishField(slotKey, entry.uid, {
+                                            racionesComer: Math.max(1, entry.racionesComer - 1)
                                           })
                                         }
-                                        className="w-11 rounded border border-stone-300 bg-white px-1.5 py-0.5 text-center font-bold"
-                                      />
-                                    </label>
+                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                      >
+                                        -
+                                      </button>
+                                      <span className="font-bold">{entry.racionesComer}</span>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          entry.completed ||
+                                          entry.racionesComer >= entry.racionesCocinar
+                                        }
+                                        onClick={() =>
+                                          updateDishField(slotKey, entry.uid, {
+                                            racionesComer: Math.min(
+                                              entry.racionesCocinar,
+                                              entry.racionesComer + 1
+                                            )
+                                          })
+                                        }
+                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
 
-                                    {dish.mode === 'cook' && sobrantes > 0 && !dish.completed && (
-                                      <span className="text-sky-700 font-semibold">
-                                        (+{sobrantes} a nevera)
+                                    {sobrasCalculadas > 0 && !entry.completed && (
+                                      <span className="text-[11px] font-medium text-sky-700 bg-sky-50 px-2 py-0.5 rounded">
+                                        +{sobrasCalculadas} a nevera
                                       </span>
                                     )}
                                   </div>
+                                ) : (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <div className="flex items-center gap-1 bg-sky-50/70 px-2 py-0.5 rounded border border-sky-200">
+                                      <Users className="w-3 h-3 text-sky-600" />
+                                      <span>Comer:</span>
+                                      <button
+                                        type="button"
+                                        disabled={entry.completed}
+                                        onClick={() =>
+                                          updateDishField(slotKey, entry.uid, {
+                                            racionesComer: Math.max(1, entry.racionesComer - 1)
+                                          })
+                                        }
+                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                      >
+                                        -
+                                      </button>
+                                      <span className="font-bold">{entry.racionesComer}</span>
+                                      <button
+                                        type="button"
+                                        disabled={entry.completed}
+                                        onClick={() =>
+                                          updateDishField(slotKey, entry.uid, {
+                                            racionesComer: entry.racionesComer + 1
+                                          })
+                                        }
+                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                    <span className="text-[11px] text-sky-700 font-medium">
+                                      Sin compra
+                                    </span>
+                                  </div>
+                                )}
 
-                                  {/* Botón Hecho / Deshacer */}
+                                {!entry.completed ? (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleToggleCompleted(
                                         slotKey,
-                                        dish.uid,
+                                        entry.uid,
                                         day.dateStr,
                                         meal.id
                                       )
                                     }
-                                    className={`flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
-                                      dish.completed
-                                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                        : 'bg-white border border-stone-300 text-stone-700 hover:border-emerald-500 hover:text-emerald-700'
-                                    }`}
+                                    className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer"
+                                    title={
+                                      entry.mode === 'cook'
+                                        ? 'Marcar como cocinada, retirar de lista de compra y guardar sobras'
+                                        : 'Descontar raciones consumidas de la nevera'
+                                    }
                                   >
-                                    {dish.completed ? (
-                                      <>
-                                        <Undo2 className="w-3 h-3" /> Hecho
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Check className="w-3 h-3" /> Marcar hecho
-                                      </>
-                                    )}
+                                    <Check className="w-3.5 h-3.5" /> Hecho
                                   </button>
-                                </div>
-                              )}
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleCompleted(
+                                        slotKey,
+                                        entry.uid,
+                                        day.dateStr,
+                                        meal.id
+                                      )
+                                    }
+                                    className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 font-semibold hover:bg-emerald-200 cursor-pointer"
+                                    title="Deshacer y devolver raciones"
+                                  >
+                                    <Undo2 className="w-3 h-3" /> Aplicado
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           );
                         })}
@@ -687,12 +741,12 @@ export default function WeekendPlanner({
                               onChange={(e) => addDishToSlot(slotKey, e.target.value)}
                               className="flex-1 rounded-lg border border-emerald-400 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             >
-                              <option value="">-- Elegir otro plato --</option>
+                              <option value="">-- Seleccionar plato adicional --</option>
                               {safeRecipes.map((r) => (
                                 <option key={r.id} value={r.id}>
                                   {r.titulo}
                                   {(r.raciones_disponibles || 0) > 0
-                                    ? ` (${r.raciones_disponibles} tuppers)`
+                                    ? ` (${r.raciones_disponibles} en nevera)`
                                     : ''}
                                 </option>
                               ))}
@@ -700,7 +754,7 @@ export default function WeekendPlanner({
                             <button
                               type="button"
                               onClick={() => setAddingToSlot(null)}
-                              className="p-1.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
                             >
                               <X className="w-4 h-4" />
                             </button>
@@ -717,32 +771,23 @@ export default function WeekendPlanner({
       </div>
 
       {/* Columna derecha: Lista de la compra inteligente */}
-      <div className="lg:col-span-5 space-y-4">
-        <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4 sticky top-28">
-          <div className="flex items-center justify-between">
+      <div className="lg:col-span-5">
+        <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4 sticky top-20">
+          <div className="flex items-center justify-between border-b border-stone-100 pb-3">
             <div className="flex items-center gap-2">
               <ShoppingCart className="w-5 h-5 text-emerald-600" />
               <h2 className="font-bold text-lg text-stone-800">Lista de la compra</h2>
             </div>
-
-            {Object.keys(checkedItems).length > 0 && (
-              <button
-                type="button"
-                onClick={() => setCheckedItems({})}
-                className="text-xs text-stone-400 hover:text-stone-700 cursor-pointer"
-              >
-                Limpiar tachados
-              </button>
-            )}
           </div>
 
-          {totalAssignedDishes === 0 && !hasShoppingItems ? (
+          {!hasItemsToBuy && coveredByPantry.length === 0 ? (
             <p className="text-sm text-stone-400 py-8 text-center">
-              Asigna recetas en el planificador semanal o marca algún básico como agotado en Despensa para generar tu lista.
+              Asigna recetas pendientes en modo <strong>Cocinar</strong> o marca básicos como
+              agotados en <strong>Despensa</strong>.
             </p>
           ) : (
-            <div className="space-y-4">
-              {!hasShoppingItems && (
+            <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+              {!hasItemsToBuy && (
                 <p className="text-xs text-emerald-700 bg-emerald-50 p-3 rounded-lg">
                   ¡Todo cubierto! Los ingredientes necesarios ya los tienes en tu despensa.
                 </p>
@@ -808,7 +853,7 @@ export default function WeekendPlanner({
                                 type="button"
                                 onClick={(e) => handleMoveToPantry(e, item)}
                                 className="p-1 rounded text-stone-400 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                                title="Tengo en casa (guardar en Despensa)"
+                                title="Tengo en casa (guardar en Despensa como básico habitual)"
                               >
                                 <PackagePlus className="w-4 h-4" />
                               </button>
@@ -821,13 +866,13 @@ export default function WeekendPlanner({
                 </div>
               ))}
 
-              {/* Desplegable de ingredientes ya cubiertos por Despensa */}
+              {/* Desplegable con ingredientes omitidos porque ya están en Despensa */}
               {coveredByPantry.length > 0 && (
-                <div className="pt-2 border-t border-stone-100">
+                <div className="pt-3 border-t border-stone-100">
                   <button
                     type="button"
                     onClick={() => setShowCoveredPantry(!showCoveredPantry)}
-                    className="w-full flex items-center justify-between text-xs font-semibold text-emerald-700 hover:text-emerald-800 py-1.5 cursor-pointer"
+                    className="w-full flex items-center justify-between text-xs font-semibold text-emerald-700 hover:text-emerald-800 py-1 cursor-pointer"
                   >
                     <span className="flex items-center gap-1.5">
                       <PackageCheck className="w-4 h-4" />
@@ -841,14 +886,15 @@ export default function WeekendPlanner({
                   </button>
 
                   {showCoveredPantry && (
-                    <ul className="mt-2 space-y-1 pl-2">
+                    <ul className="mt-2 space-y-1 text-xs text-stone-500 bg-stone-50 rounded-lg p-2.5">
                       {coveredByPantry.map((item) => (
-                        <li
-                          key={item.nombre}
-                          className="text-xs text-stone-500 capitalize flex items-center justify-between py-0.5"
-                        >
+                        <li key={item.key} className="flex justify-between capitalize py-0.5">
                           <span>{item.nombre}</span>
-                          <span className="text-[11px] text-emerald-600 font-medium">En casa</span>
+                          <span>
+                            {item.unidad === 'al gusto'
+                              ? 'al gusto'
+                              : `${formatQty(item.cantidad)} ${item.unidad}`}
+                          </span>
                         </li>
                       ))}
                     </ul>
