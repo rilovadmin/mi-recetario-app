@@ -1,37 +1,39 @@
+// ARCHIVO: src/components/HistoryView.jsx
+
 import { useState } from 'react';
-import { History, Plus, Trash2, Calendar, Flame, Snowflake, Users } from 'lucide-react';
+import { History, Plus, Flame, Snowflake, Trash2, Calendar } from 'lucide-react';
 import { toLocalDateString } from '../services/historyService';
 
-function getYesterdayStr() {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return toLocalDateString(d);
+const SHORT_MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+function formatHumanDate(dateStr) {
+  if (!dateStr) return '';
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const weekday = dt.toLocaleDateString('es-ES', { weekday: 'long' });
+  return `${weekday.charAt(0).toUpperCase() + weekday.slice(1)}, ${d} ${SHORT_MONTHS[m - 1]} ${y}`;
 }
 
 export default function HistoryView({
-  recipes = [],
-  history = [],
+  recipes,
+  history,
   onLogRetroactiveMeal,
   onDeleteHistoryEntry
 }) {
-  const [fecha, setFecha] = useState(getYesterdayStr);
+  const [fecha, setFecha] = useState(() => toLocalDateString());
   const [momento, setMomento] = useState('comida');
   const [recipeId, setRecipeId] = useState('');
   const [mode, setMode] = useState('cook');
   const [racionesCocinadas, setRacionesCocinadas] = useState(2);
-  const [racionesComidas, setRacionesComidas] = useState(1);
+  const [racionesComidas, setRacionesComidas] = useState(2);
+
+  const selectedRecipe = recipes.find((r) => r.id === recipeId);
 
   const handleSelectRecipe = (id) => {
     setRecipeId(id);
     const found = recipes.find((r) => r.id === id);
-    if (!found) return;
-    const stock = found.raciones_disponibles || 0;
-    const base = found.raciones_base || 2;
-    if (stock > 0) {
-      setMode('tupper');
-      setRacionesComidas(1);
-    } else {
-      setMode('cook');
+    if (found) {
+      const base = found.raciones_base || 2;
       setRacionesCocinadas(base);
       setRacionesComidas(Math.min(2, base));
     }
@@ -39,23 +41,15 @@ export default function HistoryView({
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!recipeId || !fecha) return;
-    const recipe = recipes.find((r) => r.id === recipeId);
-    if (!recipe) return;
-
-    const cocinar = mode === 'cook' ? Math.max(1, Number(racionesCocinadas)) : 0;
-    const comer =
-      mode === 'cook'
-        ? Math.min(cocinar, Math.max(1, Number(racionesComidas)))
-        : Math.max(1, Number(racionesComidas));
+    if (!selectedRecipe || !fecha) return;
 
     onLogRetroactiveMeal({
       fecha,
       momento,
-      recipe,
+      recipe: selectedRecipe,
       mode,
-      racionesCocinadas: cocinar,
-      racionesComidas: comer
+      racionesCocinadas: mode === 'cook' ? Number(racionesCocinadas) : 0,
+      racionesComidas: Number(racionesComidas)
     });
 
     setRecipeId('');
@@ -67,48 +61,39 @@ export default function HistoryView({
     return acc;
   }, {});
 
-  const formatReadableDate = (dateStr) => {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const dt = new Date(y, m - 1, d);
-    return dt.toLocaleDateString('es-ES', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric'
-    });
-  };
+  const sortedDates = Object.keys(groupedByDate).sort((a, b) => b.localeCompare(a));
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6">
+      {/* Formulario para anotar una comida pasada u olvidada */}
       <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
         <div className="flex items-center gap-2">
-          <Calendar className="w-5 h-5 text-emerald-600" />
-          <h2 className="font-bold text-lg text-stone-800">Registrar comida pasada o de hoy</h2>
+          <History className="w-5 h-5 text-emerald-600" />
+          <h2 className="font-bold text-lg text-stone-800">Registrar comida o cocinado</h2>
         </div>
 
-        <p className="text-xs text-stone-500 leading-relaxed">
-          Si olvidaste marcar un plato hace unos días, regístralo aquí con su fecha real. Actualizará automáticamente tu historial de recomendaciones y los tuppers que te quedan en la nevera.
+        <p className="text-xs text-stone-500">
+          ¿Olvidaste marcar un plato o comiste algo fuera de planificación? Anótalo aquí con su fecha real para mantener el historial y los tuppers al día.
         </p>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
           <div className="sm:col-span-3">
-            <label className="block text-xs font-medium text-stone-500 mb-1">Fecha</label>
+            <label className="block text-xs font-semibold text-stone-600 mb-1">Fecha</label>
             <input
               type="date"
               required
-              max={toLocalDateString()}
               value={fecha}
               onChange={(e) => setFecha(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
             />
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-stone-500 mb-1">Momento</label>
+            <label className="block text-xs font-semibold text-stone-600 mb-1">Momento</label>
             <select
               value={momento}
               onChange={(e) => setMomento(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white"
             >
               <option value="comida">Comida</option>
               <option value="cena">Cena</option>
@@ -116,69 +101,68 @@ export default function HistoryView({
           </div>
 
           <div className="sm:col-span-4">
-            <label className="block text-xs font-medium text-stone-500 mb-1">Receta</label>
+            <label className="block text-xs font-semibold text-stone-600 mb-1">Receta</label>
             <select
               required
               value={recipeId}
               onChange={(e) => handleSelectRecipe(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white"
             >
-              <option value="">-- Elegir receta --</option>
+              <option value="">-- Seleccionar plato --</option>
               {recipes.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.titulo} {(r.raciones_disponibles || 0) > 0 ? `(${r.raciones_disponibles} tuppers)` : ''}
+                  {r.titulo}
                 </option>
               ))}
             </select>
           </div>
 
           <div className="sm:col-span-3">
-            <label className="block text-xs font-medium text-stone-500 mb-1">Origen</label>
+            <label className="block text-xs font-semibold text-stone-600 mb-1">Origen</label>
             <select
               value={mode}
               onChange={(e) => setMode(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white"
             >
               <option value="cook">Cocinado ese día</option>
-              <option value="tupper">Tupper / Sobras</option>
+              <option value="tupper">Tupper de nevera</option>
             </select>
           </div>
 
           {mode === 'cook' && (
-            <div className="sm:col-span-4">
-              <label className="block text-xs font-medium text-stone-500 mb-1">
+            <div className="sm:col-span-3">
+              <label className="block text-xs font-semibold text-stone-600 mb-1">
                 Raciones cocinadas
               </label>
               <input
                 type="number"
-                min={1}
+                min="1"
                 value={racionesCocinadas}
-                onChange={(e) => setRacionesCocinadas(Number(e.target.value) || 1)}
-                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                onChange={(e) => setRacionesCocinadas(Number(e.target.value))}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
             </div>
           )}
 
-          <div className={mode === 'cook' ? 'sm:col-span-4' : 'sm:col-span-8'}>
-            <label className="block text-xs font-medium text-stone-500 mb-1">
-              Raciones comidas ese día
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-semibold text-stone-600 mb-1">
+              Raciones comidas
             </label>
             <input
               type="number"
-              min={1}
-              max={mode === 'cook' ? racionesCocinadas : 99}
+              min="1"
               value={racionesComidas}
-              onChange={(e) => setRacionesComidas(Number(e.target.value) || 1)}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              onChange={(e) => setRacionesComidas(Number(e.target.value))}
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
             />
           </div>
 
-          <div className="sm:col-span-4 flex items-end">
+          <div className={mode === 'cook' ? 'sm:col-span-6' : 'sm:col-span-9'}>
             <button
               type="submit"
-              className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm font-medium hover:bg-emerald-700 cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 cursor-pointer"
             >
-              <Plus className="w-4 h-4" /> Guardar registro
+              <Plus className="w-4 h-4" /> Guardar en historial
             </button>
           </div>
         </form>
@@ -186,73 +170,60 @@ export default function HistoryView({
 
       {/* Línea temporal permanente */}
       <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <History className="w-5 h-5 text-emerald-600" />
-            <h2 className="font-bold text-lg text-stone-800">
-              Historial permanente ({history.length})
-            </h2>
-          </div>
+        <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+          <h3 className="font-bold text-base text-stone-800">
+            Registro histórico ({history.length} platos)
+          </h3>
+          <span className="text-xs text-stone-400">
+            Nunca se borra al reiniciar la semana
+          </span>
         </div>
 
-        {history.length === 0 ? (
-          <p className="text-sm text-stone-400 py-8 text-center">
-            Aún no hay registros. Cada plato que marques como <strong>Hecho</strong> en el planificador o anotes arriba quedará guardado aquí para siempre.
+        {sortedDates.length === 0 ? (
+          <p className="text-sm text-stone-400 text-center py-10">
+            Aún no hay platos registrados en el historial.
           </p>
         ) : (
           <div className="space-y-5">
-            {Object.entries(groupedByDate).map(([dateStr, items]) => (
-              <div key={dateStr} className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-stone-500 capitalize">
-                  {formatReadableDate(dateStr)}
-                </h3>
+            {sortedDates.map((dateKey) => (
+              <div key={dateKey} className="space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-stone-500">
+                  <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{formatHumanDate(dateKey)}</span>
+                </div>
 
-                <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl overflow-hidden">
-                  {items.map((item) => (
+                <div className="space-y-2 pl-5 border-l-2 border-stone-200">
+                  {groupedByDate[dateKey].map((item) => (
                     <div
                       key={item.id}
-                      className="p-3.5 bg-stone-50/40 flex flex-wrap items-center justify-between gap-2"
+                      className="flex flex-wrap items-center justify-between gap-2 bg-stone-50 rounded-xl border border-stone-200/80 px-4 py-2.5 text-sm"
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-stone-200 text-stone-700">
-                            {item.momento}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-stone-200/70 text-stone-700">
+                          {item.momento}
+                        </span>
+                        <span className="font-semibold text-stone-900">{item.titulo}</span>
+
+                        {item.mode === 'cook' ? (
+                          <span className="inline-flex items-center gap-1 text-xs text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full">
+                            <Flame className="w-3 h-3" /> Cocinado ({item.racionesCocinadas} rac., comidas {item.racionesComidas})
                           </span>
-                          <span className="font-semibold text-stone-900">{item.titulo}</span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3 text-xs text-stone-500">
-                          {item.mode === 'cook' ? (
-                            <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
-                              <Flame className="w-3.5 h-3.5" /> Cocinado ({item.racionesCocinadas} rac.)
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-sky-700 font-medium">
-                              <Snowflake className="w-3.5 h-3.5" /> Tupper
-                            </span>
-                          )}
-
-                          <span className="inline-flex items-center gap-1">
-                            <Users className="w-3.5 h-3.5" /> Comidas: {item.racionesComidas} rac.
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs text-sky-800 bg-sky-100/80 px-2 py-0.5 rounded-full">
+                            <Snowflake className="w-3 h-3" /> Tupper ({item.racionesComidas} rac.)
                           </span>
-
-                          {item.stockDelta > 0 && (
-                            <span className="text-sky-700 font-medium">
-                              (+{item.stockDelta} guardadas en nevera)
-                            </span>
-                          )}
-                        </div>
+                        )}
                       </div>
 
                       <button
                         type="button"
                         onClick={() => {
-                          if (window.confirm('¿Eliminar este registro y revertir el ajuste en tuppers?')) {
+                          if (window.confirm('¿Eliminar este registro y revertir el cambio en nevera?')) {
                             onDeleteHistoryEntry(item);
                           }
                         }}
                         className="p-1.5 text-stone-400 hover:text-red-600 cursor-pointer"
-                        title="Eliminar registro y revertir tuppers"
+                        title="Eliminar registro y revertir stock"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

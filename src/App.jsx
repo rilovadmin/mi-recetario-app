@@ -1,7 +1,9 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+// ARCHIVO: src/App.jsx
+
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Plus, Search, Download, Upload, Clock, Users, ChefHat,
-  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History
+  Cloud, CloudOff, RefreshCw, Sparkles, CalendarDays, BookOpen, Package, Snowflake, History, WifiOff
 } from 'lucide-react';
 import { storageService } from './services/storageService';
 import { pantryService, PANTRY_STATES } from './services/pantryService';
@@ -24,16 +26,20 @@ function toPlainObject(val) {
 function parsePlanState(raw) {
   const currentCycle = getSaturdayCycleStart();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { weekStart: currentCycle, slots: {} };
+    return { weekStart: currentCycle, slots: {}, checkedItems: {} };
   }
   if ('weekStart' in raw && 'slots' in raw) {
     const validWeek =
       typeof raw.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.weekStart)
         ? raw.weekStart
         : currentCycle;
-    return { weekStart: validWeek, slots: toPlainObject(raw.slots) };
+    return {
+      weekStart: validWeek,
+      slots: toPlainObject(raw.slots),
+      checkedItems: toPlainObject(raw.checkedItems)
+    };
   }
-  return { weekStart: currentCycle, slots: toPlainObject(raw) };
+  return { weekStart: currentCycle, slots: toPlainObject(raw), checkedItems: {} };
 }
 
 export default function App() {
@@ -46,31 +52,59 @@ export default function App() {
       const parsed = parsePlanState(saved ? JSON.parse(saved) : null);
       const currentCycle = getSaturdayCycleStart();
       if (parsed.weekStart !== currentCycle) {
-        const reset = { weekStart: currentCycle, slots: {} };
+        const reset = { weekStart: currentCycle, slots: {}, checkedItems: {} };
         localStorage.setItem(PLAN_KEY, JSON.stringify(reset));
         return reset;
       }
       return parsed;
     } catch {
-      return { weekStart: getSaturdayCycleStart(), slots: {} };
+      return { weekStart: getSaturdayCycleStart(), slots: {}, checkedItems: {} };
     }
   });
 
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('recipes');
   const [view, setView] = useState('list');
-  const [selectedRecipe, setSelectedRecipe] = useState(null);
+  const [selectedRecipeId, setSelectedRecipeId] = useState(null);
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [syncStatus, setSyncStatus] = useState(() =>
     storageService.getGitHubConfig() ? 'syncing' : 'disconnected'
   );
   const fileInputRef = useRef(null);
   const lastSyncRef = useRef(0);
 
+  const selectedRecipe = useMemo(
+    () => recipes.find((r) => r.id === selectedRecipeId) || null,
+    [recipes, selectedRecipeId]
+  );
+
+  // Calcula cuántos tuppers tiene comprometidos cada receta en el planificador semanal
+  const reservedTuppersByRecipe = useMemo(() => {
+    const map = {};
+    const slotsObj = toPlainObject(planState.slots);
+    for (const slotVal of Object.values(slotsObj)) {
+      const list = Array.isArray(slotVal) ? slotVal : slotVal ? [slotVal] : [];
+      for (const d of list) {
+        if (d && d.recipeId && d.mode === 'tupper' && !d.completed) {
+          map[d.recipeId] = (map[d.recipeId] || 0) + (Number(d.racionesComer) || 0);
+        }
+      }
+    }
+    return map;
+  }, [planState.slots]);
+
   const pullAllFromCloud = useCallback(async () => {
     if (!storageService.getGitHubConfig()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
     setSyncStatus('syncing');
     try {
+      await storageService.flushPendingQueue();
       const [remoteRecipes, remotePantry, remotePlan, remoteHistory] = await Promise.all([
         storageService.syncFromGitHub(),
         pantryService.syncFromGitHub(),
@@ -86,7 +120,7 @@ export default function App() {
       const parsedPlan = parsePlanState(remotePlan);
 
       if (parsedPlan.weekStart !== currentCycle) {
-        const freshPlan = { weekStart: currentCycle, slots: {} };
+        const freshPlan = { weekStart: currentCycle, slots: {}, checkedItems: {} };
         localStorage.setItem(PLAN_KEY, JSON.stringify(freshPlan));
         setPlanState(freshPlan);
         await storageService.pushJsonToGitHub(
@@ -102,68 +136,94 @@ export default function App() {
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
-      setSyncStatus('error');
+      setSyncStatus(storageService.hasPendingChanges() ? 'pending' : 'error');
     }
   }, []);
 
   useEffect(() => {
     pullAllFromCloud();
 
+    const handleOnline = () => {
+      setIsOnline(true);
+      pullAllFromCloud();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (storageService.getGitHubConfig()) setSyncStatus('offline');
+    };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastSyncRef.current > 8000) {
+      if (document.visibilityState === 'visible' && Date.now() - lastSyncRef.current > 6000) {
         pullAllFromCloud();
       }
     };
 
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [pullAllFromCloud]);
 
   const syncToCloud = async (updatedList) => {
     if (!storageService.getGitHubConfig()) return;
+    if (!isOnline) {
+      setSyncStatus('pending');
+      return;
+    }
     setSyncStatus('syncing');
     try {
       await storageService.pushToGitHub(updatedList);
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
-      setSyncStatus('error');
+      setSyncStatus(storageService.hasPendingChanges() ? 'pending' : 'error');
     }
   };
 
   const syncHistoryToCloud = async (updatedHistory) => {
     if (!storageService.getGitHubConfig()) return;
+    if (!isOnline) {
+      setSyncStatus('pending');
+      return;
+    }
     setSyncStatus('syncing');
     try {
       await historyService.pushToGitHub(updatedHistory);
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
-      setSyncStatus('error');
+      setSyncStatus(storageService.hasPendingChanges() ? 'pending' : 'error');
     }
   };
 
   const handleUpdatePantry = async (updatedPantry) => {
     setPantryItems(updatedPantry);
     if (!storageService.getGitHubConfig()) return;
+    if (!isOnline) {
+      setSyncStatus('pending');
+      return;
+    }
     setSyncStatus('syncing');
     try {
       await pantryService.pushToGitHub(updatedPantry);
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
-      setSyncStatus('error');
+      setSyncStatus(storageService.hasPendingChanges() ? 'pending' : 'error');
     }
   };
 
-  const handleUpdateSlots = async (updatedSlots) => {
-    const nextPlanState = {
-      weekStart: getSaturdayCycleStart(),
-      slots: toPlainObject(updatedSlots)
-    };
+  const persistPlanState = async (nextPlanState) => {
     setPlanState(nextPlanState);
     localStorage.setItem(PLAN_KEY, JSON.stringify(nextPlanState));
     if (!storageService.getGitHubConfig()) return;
+    if (!isOnline) {
+      setSyncStatus('pending');
+      return;
+    }
     setSyncStatus('syncing');
     try {
       await storageService.pushJsonToGitHub(
@@ -174,17 +234,34 @@ export default function App() {
       lastSyncRef.current = Date.now();
       setSyncStatus('synced');
     } catch {
-      setSyncStatus('error');
+      setSyncStatus(storageService.hasPendingChanges() ? 'pending' : 'error');
     }
+  };
+
+  const handleUpdateSlots = async (updatedSlots, updatedChecked = null) => {
+    const nextPlanState = {
+      weekStart: getSaturdayCycleStart(),
+      slots: toPlainObject(updatedSlots),
+      checkedItems:
+        updatedChecked !== null
+          ? toPlainObject(updatedChecked)
+          : toPlainObject(planState.checkedItems)
+    };
+    await persistPlanState(nextPlanState);
+  };
+
+  const handleUpdateCheckedItems = async (updatedChecked) => {
+    const nextPlanState = {
+      weekStart: getSaturdayCycleStart(),
+      slots: toPlainObject(planState.slots),
+      checkedItems: toPlainObject(updatedChecked)
+    };
+    await persistPlanState(nextPlanState);
   };
 
   const handleUpdateStock = async (id, delta, cookedDate = null, removeCookedDate = null) => {
     const updated = storageService.updateRecipeStock(id, delta, cookedDate, removeCookedDate);
     setRecipes(updated);
-    if (selectedRecipe && selectedRecipe.id === id) {
-      const refreshed = updated.find((r) => r.id === id);
-      if (refreshed) setSelectedRecipe(refreshed);
-    }
     await syncToCloud(updated);
   };
 
@@ -227,14 +304,7 @@ export default function App() {
     );
   };
 
-  const handleLogRetroactiveMeal = ({
-    fecha,
-    momento,
-    recipe,
-    mode,
-    racionesCocinadas,
-    racionesComidas
-  }) => {
+  const handleLogRetroactiveMeal = ({ fecha, momento, recipe, mode, racionesCocinadas, racionesComidas }) => {
     const isCook = mode === 'cook';
     const stockDelta = isCook
       ? Math.max(0, racionesCocinadas - racionesComidas)
@@ -272,7 +342,7 @@ export default function App() {
   const handleSaveRecipe = async (recipe) => {
     const updated = storageService.saveRecipe(recipe);
     setRecipes(updated);
-    setSelectedRecipe(recipe);
+    setSelectedRecipeId(recipe.id);
     setView('detail');
     await syncToCloud(updated);
   };
@@ -280,29 +350,34 @@ export default function App() {
   const handleDeleteRecipe = async (id) => {
     const updated = storageService.deleteRecipe(id);
     setRecipes(updated);
-    setSelectedRecipe(null);
+    setSelectedRecipeId(null);
     setView('list');
     await syncToCloud(updated);
   };
 
-  const handleMarkCooked = async (id) => {
+  const handleMarkCooked = async (id, options = null) => {
     const hoy = toLocalDateString();
     const recipe = recipes.find((r) => r.id === id);
-    if (recipe) {
-      const updatedHistory = historyService.addEntry({
-        fecha: hoy,
-        momento: 'comida',
-        recipeId: recipe.id,
-        titulo: recipe.titulo,
-        mode: 'cook',
-        racionesCocinadas: recipe.raciones_base || 2,
-        racionesComidas: recipe.raciones_base || 2,
-        stockDelta: 0
-      });
-      setHistory(updatedHistory);
-      syncHistoryToCloud(updatedHistory);
-    }
-    await handleUpdateStock(id, 0, hoy);
+    if (!recipe) return;
+
+    const racionesCocinadas = options?.racionesCocinadas ?? (recipe.raciones_base || 2);
+    const racionesComidas = options?.racionesComidas ?? racionesCocinadas;
+    const stockDelta = Math.max(0, racionesCocinadas - racionesComidas);
+
+    const updatedHistory = historyService.addEntry({
+      fecha: hoy,
+      momento: 'comida',
+      recipeId: recipe.id,
+      titulo: recipe.titulo,
+      mode: 'cook',
+      racionesCocinadas,
+      racionesComidas,
+      stockDelta
+    });
+    setHistory(updatedHistory);
+    syncHistoryToCloud(updatedHistory);
+
+    await handleUpdateStock(id, stockDelta, hoy);
   };
 
   const handleImport = async (e) => {
@@ -320,14 +395,14 @@ export default function App() {
   };
 
   const openRecipeDetail = (recipe) => {
-    setSelectedRecipe(recipe);
+    setSelectedRecipeId(recipe.id);
     setView('detail');
   };
 
   const switchTab = (tab) => {
     setActiveTab(tab);
     setView('list');
-    setSelectedRecipe(null);
+    setSelectedRecipeId(null);
   };
 
   const lowPantryCount = pantryItems.filter(
@@ -354,8 +429,7 @@ export default function App() {
             <span className="font-bold text-xl tracking-tight">Mi Recetario</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Estado de sincronización con GitHub */}
+          <div className="flex items-center gap-2">
             <div className="flex items-center">
               <button
                 onClick={() => setShowSyncModal(true)}
@@ -364,41 +438,40 @@ export default function App() {
                 } ${
                   syncStatus === 'synced'
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : syncStatus === 'syncing'
-                    ? 'border-amber-200 bg-amber-50 text-amber-700'
+                    : syncStatus === 'pending' || syncStatus === 'offline'
+                    ? 'border-amber-200 bg-amber-50 text-amber-800'
                     : syncStatus === 'error'
                     ? 'border-red-200 bg-red-50 text-red-700'
-                    : 'border-stone-200 text-stone-600 hover:bg-stone-50'
+                    : 'border-stone-200 text-stone-700 hover:bg-stone-50'
                 }`}
-                title="Configurar sincronización en GitHub"
+                title="Configurar sincronización en la nube"
               >
-                {syncStatus === 'disconnected' || syncStatus === 'error' ? (
+                {syncStatus === 'syncing' && <RefreshCw className="w-4 h-4 animate-spin" />}
+                {syncStatus === 'synced' && <Cloud className="w-4 h-4" />}
+                {(syncStatus === 'pending' || syncStatus === 'offline') && (
+                  <WifiOff className="w-4 h-4" />
+                )}
+                {(syncStatus === 'disconnected' || syncStatus === 'error') && (
                   <CloudOff className="w-4 h-4" />
-                ) : (
-                  <Cloud className="w-4 h-4" />
                 )}
                 <span className="hidden sm:inline">
-                  {syncStatus === 'synced'
-                    ? 'Sincronizado'
-                    : syncStatus === 'syncing'
-                    ? 'Sincronizando...'
-                    : syncStatus === 'error'
-                    ? 'Error de nube'
-                    : 'Conectar nube'}
+                  {syncStatus === 'syncing' && 'Sincronizando...'}
+                  {syncStatus === 'synced' && 'Sincronizado'}
+                  {syncStatus === 'pending' && 'Pendiente red'}
+                  {syncStatus === 'offline' && 'Sin conexión'}
+                  {syncStatus === 'error' && 'Reintentar'}
+                  {syncStatus === 'disconnected' && 'Conectar nube'}
                 </span>
               </button>
 
               {syncStatus !== 'disconnected' && (
                 <button
-                  type="button"
                   onClick={pullAllFromCloud}
-                  disabled={syncStatus === 'syncing'}
-                  className="px-2 py-2 border border-l-0 border-stone-200 bg-white text-stone-600 hover:bg-stone-50 rounded-r-lg cursor-pointer disabled:opacity-50"
-                  title="Actualizar datos desde GitHub ahora"
+                  disabled={syncStatus === 'syncing' || !isOnline}
+                  className="px-2.5 py-2 rounded-r-lg border border-l-0 border-stone-200 bg-white text-stone-600 hover:bg-stone-50 disabled:opacity-50 cursor-pointer"
+                  title="Forzar sincronización ahora"
                 >
-                  <RefreshCw
-                    className={`w-4 h-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
-                  />
+                  <RefreshCw className={`w-4 h-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
                 </button>
               )}
             </div>
@@ -409,7 +482,7 @@ export default function App() {
               title="Descargar copia de seguridad JSON"
             >
               <Download className="w-4 h-4" />
-              <span className="hidden md:inline">Exportar</span>
+              <span className="hidden sm:inline">Exportar</span>
             </button>
 
             <button
@@ -418,22 +491,12 @@ export default function App() {
               title="Restaurar desde archivo JSON"
             >
               <Upload className="w-4 h-4" />
-              <span className="hidden md:inline">Importar</span>
+              <span className="hidden sm:inline">Importar</span>
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json"
-              onChange={handleImport}
-              className="hidden"
-            />
+            <input ref={fileInputRef} type="file" accept=".json" onChange={handleImport} className="hidden" />
 
             <button
-              onClick={() => {
-                setSelectedRecipe(null);
-                setActiveTab('recipes');
-                setView('form');
-              }}
+              onClick={() => { setSelectedRecipeId(null); setView('form'); }}
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Nueva receta
@@ -441,36 +504,32 @@ export default function App() {
           </div>
         </div>
 
-        {/* Barra de pestañas principal */}
-        <nav className="max-w-5xl mx-auto px-4 flex gap-1 overflow-x-auto border-t border-stone-100">
+        <nav className="max-w-5xl mx-auto px-4 flex gap-1 border-t border-stone-100 overflow-x-auto">
           <button
-            type="button"
             onClick={() => switchTab('recipes')}
-            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
               activeTab === 'recipes' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
             }`}
           >
-            <BookOpen className="w-4 h-4" /> Recetas ({recipes.length})
+            <BookOpen className="w-4 h-4" /> Recetario ({recipes.length})
           </button>
 
           <button
-            type="button"
             onClick={() => switchTab('recommendations')}
-            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
               activeTab === 'recommendations' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
             }`}
           >
-            <Sparkles className="w-4 h-4" /> Sugerencias
+            <Sparkles className="w-4 h-4" /> Recomendaciones
           </button>
 
           <button
-            type="button"
             onClick={() => switchTab('weekend')}
-            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
               activeTab === 'weekend' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -480,9 +539,8 @@ export default function App() {
           </button>
 
           <button
-            type="button"
             onClick={() => switchTab('pantry')}
-            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
               activeTab === 'pantry' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -497,9 +555,8 @@ export default function App() {
           </button>
 
           <button
-            type="button"
             onClick={() => switchTab('history')}
-            className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap cursor-pointer ${
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
               activeTab === 'history' && view === 'list'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-stone-500 hover:text-stone-800'
@@ -510,7 +567,6 @@ export default function App() {
         </nav>
       </header>
 
-      {/* Contenido principal */}
       <main className="max-w-5xl mx-auto px-4 pt-6">
         {view === 'form' && (
           <RecipeForm
@@ -523,14 +579,9 @@ export default function App() {
         {view === 'detail' && selectedRecipe && (
           <RecipeDetail
             recipe={selectedRecipe}
-            onBack={() => {
-              setView('list');
-              setSelectedRecipe(null);
-            }}
-            onEdit={(rec) => {
-              setSelectedRecipe(rec);
-              setView('form');
-            }}
+            reservedTuppers={reservedTuppersByRecipe[selectedRecipe.id] || 0}
+            onBack={() => { setView('list'); setSelectedRecipeId(null); }}
+            onEdit={(rec) => { setSelectedRecipeId(rec.id); setView('form'); }}
             onDelete={handleDeleteRecipe}
             onMarkCooked={handleMarkCooked}
             onUpdateStock={handleUpdateStock}
@@ -547,7 +598,9 @@ export default function App() {
             pantryItems={pantryItems}
             weekStart={planState.weekStart}
             slots={planState.slots}
+            checkedItems={planState.checkedItems}
             onUpdateSlots={handleUpdateSlots}
+            onUpdateCheckedItems={handleUpdateCheckedItems}
             onUpdatePantry={handleUpdatePantry}
             onCompletePlannerDish={handleCompletePlannerDish}
             onUndoPlannerDish={handleUndoPlannerDish}
@@ -562,10 +615,10 @@ export default function App() {
 
         {view === 'list' && activeTab === 'history' && (
           <HistoryView
-            history={history}
             recipes={recipes}
-            onLogMeal={handleLogRetroactiveMeal}
-            onDeleteEntry={handleDeleteHistoryEntry}
+            history={history}
+            onLogRetroactiveMeal={handleLogRetroactiveMeal}
+            onDeleteHistoryEntry={handleDeleteHistoryEntry}
           />
         )}
 
@@ -586,9 +639,7 @@ export default function App() {
               <div className="text-center py-16 bg-white rounded-2xl border border-stone-200">
                 <ChefHat className="w-12 h-12 text-stone-300 mx-auto mb-3" />
                 <p className="text-stone-600 font-medium">Aún no hay recetas que mostrar</p>
-                <p className="text-stone-400 text-sm mt-1">
-                  Pulsa "Nueva receta" para añadir la primera o importa una copia JSON.
-                </p>
+                <p className="text-stone-400 text-sm mt-1">Pulsa "Nueva receta" para añadir la primera o importa una copia JSON.</p>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -600,9 +651,7 @@ export default function App() {
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-bold text-lg text-stone-900 line-clamp-2">
-                          {recipe.titulo}
-                        </h3>
+                        <h3 className="font-bold text-lg text-stone-900 line-clamp-2">{recipe.titulo}</h3>
                         {(recipe.raciones_disponibles || 0) > 0 && (
                           <span
                             className="flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-xs font-bold"
@@ -613,24 +662,15 @@ export default function App() {
                         )}
                       </div>
                       <div className="flex items-center gap-4 mt-2 text-xs text-stone-500">
-                        <span className="flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" /> {recipe.tiempo_minutos} min
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <Users className="w-3.5 h-3.5" /> {recipe.raciones_base} rac.
-                        </span>
+                        <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {recipe.tiempo_minutos} min</span>
+                        <span className="flex items-center gap-1"><Users className="w-3.5 h-3.5" /> {recipe.raciones_base} rac.</span>
                       </div>
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-stone-100 flex items-center justify-between text-xs">
                       <div className="flex flex-wrap gap-1">
                         {recipe.etiquetas?.slice(0, 2).map((tag) => (
-                          <span
-                            key={tag}
-                            className="px-2 py-0.5 rounded bg-stone-100 text-stone-600"
-                          >
-                            #{tag}
-                          </span>
+                          <span key={tag} className="px-2 py-0.5 rounded bg-stone-100 text-stone-600">#{tag}</span>
                         ))}
                       </div>
                       <span className="text-stone-400">

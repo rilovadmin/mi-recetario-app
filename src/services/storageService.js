@@ -1,7 +1,11 @@
+// ARCHIVO: src/services/storageService.js
+
 import { normalizeRecipe } from '../models/recipeModel';
 
 const STORAGE_KEY = 'recetario_db_v1';
-const DELETED_KEY = 'recetario_deleted_recipes_v1';
+const AUTO_BACKUP_KEY = 'recetario_auto_backup_v1';
+const DELETED_IDS_KEY = 'recetario_deleted_ids_v1';
+const PENDING_QUEUE_KEY = 'recetario_pending_sync_v1';
 const GITHUB_CONFIG_KEY = 'recetario_github_config_v1';
 const RECIPES_FILE = 'recetas.json';
 
@@ -25,44 +29,114 @@ function base64ToUtf8(base64) {
   return new TextDecoder().decode(bytes);
 }
 
-function getDeletedMap() {
+function getDeletedIdsMap() {
   try {
-    const raw = localStorage.getItem(DELETED_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const cleaned = {};
-    for (const [id, ts] of Object.entries(parsed)) {
-      if (Number(ts) > cutoff) cleaned[id] = Number(ts);
-    }
-    return cleaned;
+    const raw = localStorage.getItem(DELETED_IDS_KEY);
+    return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
 }
 
-function saveDeletedMap(map) {
-  try {
-    localStorage.setItem(DELETED_KEY, JSON.stringify(map));
-  } catch {
-    // Ignorar si almacenamiento lleno
+function markIdDeleted(id) {
+  const map = getDeletedIdsMap();
+  map[id] = new Date().toISOString();
+  localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(map));
+}
+
+function unmarkIdDeleted(id) {
+  const map = getDeletedIdsMap();
+  if (map[id]) {
+    delete map[id];
+    localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(map));
   }
 }
 
-function parseTimestamp(isoOrDate) {
-  const t = Date.parse(isoOrDate || '');
-  return Number.isFinite(t) ? t : 0;
+function getPendingQueueMap() {
+  try {
+    const raw = localStorage.getItem(PENDING_QUEUE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function setPendingFile(filePath, payload) {
+  const queue = getPendingQueueMap();
+  if (!payload) {
+    delete queue[filePath];
+  } else {
+    queue[filePath] = payload;
+  }
+  localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(queue));
+}
+
+function mergeRecipes(localList, remoteList, deletedMap) {
+  const mergedMap = new Map();
+
+  for (const r of remoteList) {
+    const norm = normalizeRecipe(r);
+    const deletedAt = deletedMap[norm.id];
+    if (deletedAt && deletedAt >= norm.updated_at) continue;
+    mergedMap.set(norm.id, norm);
+  }
+
+  for (const l of localList) {
+    const norm = normalizeRecipe(l);
+    const deletedAt = deletedMap[norm.id];
+    if (deletedAt && deletedAt >= norm.updated_at) continue;
+
+    const existing = mergedMap.get(norm.id);
+    if (!existing || norm.updated_at >= existing.updated_at) {
+      mergedMap.set(norm.id, norm);
+    }
+  }
+
+  return Array.from(mergedMap.values());
 }
 
 export const storageService = {
   getAll() {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw).map(normalizeRecipe);
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(normalizeRecipe) : [];
+    } catch {
+      return [];
+    }
   },
 
   saveAll(recipes) {
     const normalized = recipes.map(normalizeRecipe);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    if (normalized.length > 0) {
+      try {
+        localStorage.setItem(
+          AUTO_BACKUP_KEY,
+          JSON.stringify({
+            updatedAt: new Date().toISOString(),
+            count: normalized.length,
+            recipes: normalized
+          })
+        );
+      } catch {
+        // Ignorar si el almacenamiento local está lleno
+      }
+    }
+  },
+
+  getAutoBackup() {
+    try {
+      const raw = localStorage.getItem(AUTO_BACKUP_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  hasPendingChanges() {
+    return Object.keys(getPendingQueueMap()).length > 0;
   },
 
   saveRecipe(recipe) {
@@ -71,12 +145,7 @@ export const storageService = {
       ...recipe,
       updated_at: new Date().toISOString()
     });
-
-    const deletedMap = getDeletedMap();
-    if (deletedMap[cleanRecipe.id]) {
-      delete deletedMap[cleanRecipe.id];
-      saveDeletedMap(deletedMap);
-    }
+    unmarkIdDeleted(cleanRecipe.id);
 
     const index = recipes.findIndex((r) => r.id === cleanRecipe.id);
     if (index >= 0) {
@@ -89,13 +158,9 @@ export const storageService = {
   },
 
   deleteRecipe(id) {
+    markIdDeleted(id);
     const recipes = this.getAll().filter((r) => r.id !== id);
     this.saveAll(recipes);
-
-    const deletedMap = getDeletedMap();
-    deletedMap[id] = Date.now();
-    saveDeletedMap(deletedMap);
-
     return recipes;
   },
 
@@ -106,7 +171,7 @@ export const storageService = {
 
     const current = recipes[index];
     const nextStock = Math.max(0, (current.raciones_disponibles || 0) + delta);
-    let nextHistory = [...(current.historial_cocinado || [])];
+    const nextHistory = [...(current.historial_cocinado || [])];
 
     if (removeCookedDate) {
       const idxToRemove = nextHistory.lastIndexOf(removeCookedDate);
@@ -146,17 +211,26 @@ export const storageService = {
       throw new Error('El archivo no tiene el formato correcto.');
     }
     const now = new Date().toISOString();
-    const normalized = parsed.map((r) => normalizeRecipe({ ...r, updated_at: now }));
-    saveDeletedMap({});
+    const normalized = parsed
+      .filter((item) => item && typeof item === 'object' && item.titulo)
+      .map((item) => {
+        const clean = normalizeRecipe({ ...item, updated_at: now });
+        unmarkIdDeleted(clean.id);
+        return clean;
+      });
     this.saveAll(normalized);
     return normalized;
   },
 
-  // --- SINCRONIZACIÓN EN COLA Y FUSIÓN INTELIGENTE CON GITHUB ---
+  // --- SINCRONIZACIÓN EN COLA CON GITHUB ---
 
   getGitHubConfig() {
-    const raw = localStorage.getItem(GITHUB_CONFIG_KEY);
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem(GITHUB_CONFIG_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
   },
 
   saveGitHubConfig(config) {
@@ -194,17 +268,43 @@ export const storageService = {
     const config = customConfig || this.getGitHubConfig();
     if (!config) return null;
     const fileData = await this._fetchGitHubRaw(filePath, config);
-    if (!fileData) return null;
+    if (!fileData || !fileData.content) return null;
     return JSON.parse(base64ToUtf8(fileData.content));
   },
 
-  async pushJsonToGitHub(filePath, data, commitMessage, customConfig = null) {
+  async pushJsonToGitHub(filePath, data, commitMessage, customConfig = null, options = {}) {
     const config = customConfig || this.getGitHubConfig();
     if (!config) return;
+
+    setPendingFile(filePath, { data, commitMessage, options });
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('Sin conexión a internet');
+    }
 
     const executePush = async () => {
       const attempt = async () => {
         const existing = await this._fetchGitHubRaw(filePath, config);
+
+        // Escudo anti-borrado accidental
+        if (
+          filePath === RECIPES_FILE &&
+          Array.isArray(data) &&
+          data.length === 0 &&
+          !options.allowEmpty &&
+          existing?.content
+        ) {
+          try {
+            const remoteParsed = JSON.parse(base64ToUtf8(existing.content));
+            if (Array.isArray(remoteParsed) && remoteParsed.length > 0) {
+              setPendingFile(filePath, null);
+              return { ok: true, skippedEmptyOverwrite: true };
+            }
+          } catch {
+            // Continuar si el remoto no era JSON válido
+          }
+        }
+
         const url = `https://api.github.com/repos/${config.owner}/${config.repo}/contents/${filePath}`;
         const body = {
           message: commitMessage,
@@ -232,6 +332,8 @@ export const storageService = {
       if (!res.ok) {
         throw new Error(`No se pudo guardar ${filePath} en GitHub (${res.status}).`);
       }
+
+      setPendingFile(filePath, null);
     };
 
     const nextTask = githubQueue.then(executePush, executePush);
@@ -239,12 +341,29 @@ export const storageService = {
     return nextTask;
   },
 
-  async pushToGitHub(recipes, customConfig = null) {
+  async flushPendingQueue() {
+    const config = this.getGitHubConfig();
+    if (!config) return;
+    const queue = getPendingQueueMap();
+    const entries = Object.entries(queue);
+    if (entries.length === 0) return;
+
+    for (const [filePath, item] of entries) {
+      if (filePath === RECIPES_FILE) {
+        await this.syncFromGitHub(config);
+      } else {
+        await this.pushJsonToGitHub(filePath, item.data, item.commitMessage, config, item.options);
+      }
+    }
+  },
+
+  async pushToGitHub(recipes, customConfig = null, options = {}) {
     await this.pushJsonToGitHub(
       RECIPES_FILE,
       recipes.map(normalizeRecipe),
       `Actualizar recetas (${new Date().toLocaleString('es-ES')})`,
-      customConfig
+      customConfig,
+      options
     );
   },
 
@@ -252,56 +371,29 @@ export const storageService = {
     const config = customConfig || this.getGitHubConfig();
     if (!config) return this.getAll();
 
-    const remoteRaw = await this._fetchGitHubRaw(RECIPES_FILE, config);
     const localRecipes = this.getAll();
+    const remoteRecipes = await this.fetchJsonFromGitHub(RECIPES_FILE, config);
 
-    if (!remoteRaw) {
+    if (!remoteRecipes) {
       if (localRecipes.length > 0) {
         await this.pushToGitHub(localRecipes, config);
       }
+      setPendingFile(RECIPES_FILE, null);
       return localRecipes;
     }
 
-    const remoteParsed = JSON.parse(base64ToUtf8(remoteRaw.content));
-    if (!Array.isArray(remoteParsed)) return localRecipes;
+    if (Array.isArray(remoteRecipes)) {
+      const deletedMap = getDeletedIdsMap();
+      const merged = mergeRecipes(localRecipes, remoteRecipes, deletedMap);
+      this.saveAll(merged);
 
-    const remoteRecipes = remoteParsed.map(normalizeRecipe);
-    const deletedMap = getDeletedMap();
-
-    const mergedMap = new Map();
-    let localHadNewerChanges = false;
-
-    for (const remote of remoteRecipes) {
-      const deletedTs = deletedMap[remote.id] || 0;
-      if (deletedTs > parseTimestamp(remote.updated_at)) {
-        localHadNewerChanges = true;
-        continue;
+      const hasPendingRecipes = !!getPendingQueueMap()[RECIPES_FILE];
+      if (hasPendingRecipes || merged.length !== remoteRecipes.length) {
+        await this.pushToGitHub(merged, config, { allowEmpty: merged.length === 0 });
       }
-      mergedMap.set(remote.id, remote);
+      return merged;
     }
 
-    for (const local of localRecipes) {
-      const existing = mergedMap.get(local.id);
-      if (!existing) {
-        mergedMap.set(local.id, local);
-        localHadNewerChanges = true;
-      } else {
-        const localTs = parseTimestamp(local.updated_at);
-        const remoteTs = parseTimestamp(existing.updated_at);
-        if (localTs > remoteTs) {
-          mergedMap.set(local.id, local);
-          localHadNewerChanges = true;
-        }
-      }
-    }
-
-    const mergedList = Array.from(mergedMap.values());
-    this.saveAll(mergedList);
-
-    if (localHadNewerChanges) {
-      await this.pushToGitHub(mergedList, config);
-    }
-
-    return mergedList;
+    return localRecipes;
   }
 };

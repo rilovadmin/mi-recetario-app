@@ -1,3 +1,5 @@
+// ARCHIVO: src/services/pantryService.js
+
 import { storageService } from './storageService';
 
 const PANTRY_KEY = 'recetario_pantry_v1';
@@ -9,18 +11,36 @@ export const PANTRY_STATES = {
   AGOTADO: 'agotado'
 };
 
-const STOP_WORDS = new Set(['de', 'del', 'al', 'con', 'sin', 'en', 'y', 'a', 'la', 'el', 'los', 'las']);
-
-const UNCOUNTABLE_WORDS = new Set([
-  'sal', 'aceite', 'vinagre', 'agua', 'leche', 'nata', 'vino', 'cerveza',
-  'caldo', 'salsa', 'soja', 'miel', 'zumo', 'azucar', 'harina', 'pimienta',
-  'oregano', 'comino', 'curcuma', 'pimenton', 'canela', 'azafran', 'romero',
-  'tomillo', 'perejil', 'cilantro', 'albahaca', 'jengibre', 'curry', 'levadura',
-  'bicarbonato', 'maicena', 'arroz', 'cuscus', 'quinoa', 'avena', 'pasta',
-  'carne', 'pollo', 'ternera', 'cerdo', 'pavo', 'cordero', 'pescado', 'atun',
-  'salmon', 'bacalao', 'merluza', 'jamon', 'bacon', 'chorizo', 'queso',
-  'mantequilla', 'margarina', 'tofu', 'hummus', 'humus', 'pan', 'rallado'
+const UNCOUNTABLE_BASES = new Set([
+  'aceite', 'sal', 'pimienta', 'azucar', 'harina', 'agua', 'leche', 'arroz',
+  'pasta', 'vinagre', 'oregano', 'comino', 'pimenton', 'canela', 'curcuma',
+  'curry', 'azafran', 'mantequilla', 'miel', 'soja', 'mostaza', 'mayonesa',
+  'ketchup', 'caldo', 'vino', 'cerveza', 'nata', 'queso', 'pan', 'cafe', 'te',
+  'perejil', 'cilantro', 'albahaca', 'romero', 'tomillo', 'laurel', 'jengibre',
+  'ajo en polvo', 'cebolla en polvo', 'bicarbonato', 'levadura', 'maicena',
+  'pan rallado', 'salsa de tomate', 'tomate frito', 'tomate triturado'
 ]);
+
+const IRREGULAR_PLURALS = {
+  nuez: 'nueces',
+  maiz: 'maices',
+  pez: 'peces',
+  arroz: 'arroz',
+  coliflor: 'coliflores',
+  brocoli: 'brocolis',
+  champinon: 'champinones',
+  pimenton: 'pimentones',
+  jamon: 'jamones',
+  limon: 'limones',
+  melon: 'melones',
+  salmon: 'salmones',
+  atun: 'atunes',
+  calabacin: 'calabacines',
+  berberecho: 'berberechos',
+  mejillon: 'mejillones',
+  langostino: 'langostinos',
+  gamba: 'gambas'
+};
 
 export function normalizeIngredientName(str) {
   return (str || '')
@@ -32,102 +52,58 @@ export function normalizeIngredientName(str) {
     .replace(/\s+/g, ' ');
 }
 
-function singularizeWord(word) {
-  if (!word || word.length <= 3 || STOP_WORDS.has(word) || UNCOUNTABLE_WORDS.has(word)) {
-    return word;
-  }
-  if (word.endsWith('ces') && word.length > 4) {
-    return word.slice(0, -3) + 'z';
-  }
-  if (word.endsWith('ones') && word.length > 5) {
-    return word.slice(0, -4) + 'on';
-  }
-  if (word.endsWith('es') && word.length > 4) {
-    const stem = word.slice(0, -2);
-    const lastChar = stem[stem.length - 1];
-    if ('lrndj'.includes(lastChar)) {
-      return stem;
-    }
-  }
-  if (word.endsWith('s') && word.length > 3) {
-    const prev = word[word.length - 2];
-    if ('aeiou'.includes(prev)) {
-      return word.slice(0, -1);
-    }
-  }
+function singularizeToken(word) {
+  if (word.length <= 3) return word;
+  if (word.endsWith('ces') && word.length > 4) return word.slice(0, -3) + 'z';
+  if (word.endsWith('es') && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith('s')) return word.slice(0, -1);
   return word;
 }
 
-export function normalizeIngredientKey(str) {
-  const base = normalizeIngredientName(str);
-  if (!base) return '';
-  return base
-    .split(' ')
-    .map((w) => singularizeWord(w))
-    .join(' ');
+export function getIngredientCanonicalKey(str) {
+  const norm = normalizeIngredientName(str);
+  if (!norm) return '';
+  return norm.split(' ').map(singularizeToken).join(' ');
 }
 
-function pluralizeOriginalWord(word) {
-  const norm = normalizeIngredientName(word);
-  if (!norm || STOP_WORDS.has(norm) || UNCOUNTABLE_WORDS.has(norm)) return word;
-  if (norm.endsWith('s')) return word;
-
-  if (norm.endsWith('z')) {
-    return word.slice(0, -1) + 'ces';
-  }
-  if (norm.endsWith('on') && word.length > 3) {
-    return word
-      .replace(/ón$/i, 'ones')
-      .replace(/on$/i, 'ones');
-  }
-  if (norm.endsWith('in') && word.length > 3) {
-    return word
-      .replace(/ín$/i, 'ines')
-      .replace(/in$/i, 'ines');
-  }
-  const lastNorm = norm[norm.length - 1];
-  if ('aeiou'.includes(lastNorm)) {
-    return word + 's';
-  }
-  if ('lrndj'.includes(lastNorm)) {
-    return word + 'es';
-  }
-  return word;
-}
-
-export function formatPluralIngredientName(str) {
-  const clean = (str || '').toString().trim().replace(/\s+/g, ' ');
+export function formatIngredientPlural(name) {
+  const clean = (name || '').toString().trim();
   if (!clean) return '';
 
-  const normFull = normalizeIngredientName(clean);
-  const wordsNorm = normFull.split(' ');
+  const norm = normalizeIngredientName(clean);
+  if (UNCOUNTABLE_BASES.has(norm)) return clean;
 
-  // Si todo el ingrediente es incontable (ej. "aceite de oliva", "pan rallado", "sal")
-  const nonStopWords = wordsNorm.filter((w) => !STOP_WORDS.has(w));
-  if (nonStopWords.length > 0 && nonStopWords.every((w) => UNCOUNTABLE_WORDS.has(w))) {
-    return clean;
+  const words = clean.split(/\s+/);
+  const firstWord = words[0];
+  const firstNorm = normalizeIngredientName(firstWord);
+
+  if (UNCOUNTABLE_BASES.has(firstNorm)) return clean;
+  if (firstNorm.endsWith('s') || firstNorm.endsWith('x')) return clean;
+
+  let pluralFirst = firstWord;
+  if (IRREGULAR_PLURALS[firstNorm]) {
+    pluralFirst = IRREGULAR_PLURALS[firstNorm];
+  } else if (firstNorm.endsWith('z')) {
+    pluralFirst = firstWord.slice(0, -1) + 'ces';
+  } else if (/[aeiouáéíóú]$/i.test(firstWord)) {
+    pluralFirst = firstWord + 's';
+  } else {
+    const deaccented = firstWord.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    pluralFirst = deaccented + 'es';
   }
 
-  // Si tiene preposición (ej. "pechuga de pollo", "diente de ajo"), pluralizar solo el núcleo inicial
-  const prepMatch = clean.match(/^(.+?)(\s+(?:de|del|al|con|sin|en)\s+.+)$/i);
-  if (prepMatch) {
-    const headPlural = prepMatch[1]
-      .split(' ')
-      .map((w) => pluralizeOriginalWord(w))
-      .join(' ');
-    return `${headPlural}${prepMatch[2]}`;
-  }
-
-  return clean
-    .split(' ')
-    .map((w) => pluralizeOriginalWord(w))
-    .join(' ');
+  words[0] = pluralFirst;
+  return words.join(' ');
 }
 
 export const pantryService = {
   getAll() {
-    const raw = localStorage.getItem(PANTRY_KEY);
-    return raw ? JSON.parse(raw) : [];
+    try {
+      const raw = localStorage.getItem(PANTRY_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
   },
 
   saveAll(items) {
@@ -136,28 +112,22 @@ export const pantryService = {
 
   addItem({ nombre, categoria = 'despensa', estado = PANTRY_STATES.TENGO }) {
     const cleanName = nombre.trim();
-    const targetKey = normalizeIngredientKey(cleanName);
-    if (!targetKey) return this.getAll();
+    const canonicalTarget = getIngredientCanonicalKey(cleanName);
+    if (!canonicalTarget) return this.getAll();
 
     const items = this.getAll();
     const existingIdx = items.findIndex(
-      (i) => normalizeIngredientKey(i.nombre) === targetKey
+      (i) => getIngredientCanonicalKey(i.nombre) === canonicalTarget
     );
 
     if (existingIdx >= 0) {
-      items[existingIdx] = {
-        ...items[existingIdx],
-        categoria,
-        estado,
-        updated_at: new Date().toISOString()
-      };
+      items[existingIdx] = { ...items[existingIdx], categoria, estado };
     } else {
       items.push({
         id: crypto.randomUUID(),
         nombre: cleanName,
         categoria,
-        estado,
-        updated_at: new Date().toISOString()
+        estado
       });
     }
 
@@ -167,17 +137,17 @@ export const pantryService = {
 
   updateStatus(id, estado) {
     const items = this.getAll().map((item) =>
-      item.id === id ? { ...item, estado, updated_at: new Date().toISOString() } : item
+      item.id === id ? { ...item, estado } : item
     );
     this.saveAll(items);
     return items;
   },
 
   markAsReplenished(nombre) {
-    const targetKey = normalizeIngredientKey(nombre);
+    const canonicalTarget = getIngredientCanonicalKey(nombre);
     const items = this.getAll().map((item) =>
-      normalizeIngredientKey(item.nombre) === targetKey
-        ? { ...item, estado: PANTRY_STATES.TENGO, updated_at: new Date().toISOString() }
+      getIngredientCanonicalKey(item.nombre) === canonicalTarget
+        ? { ...item, estado: PANTRY_STATES.TENGO }
         : item
     );
     this.saveAll(items);
@@ -192,9 +162,9 @@ export const pantryService = {
 
   findMatch(ingredientName, pantryItems = null) {
     const list = pantryItems || this.getAll();
-    const targetKey = normalizeIngredientKey(ingredientName);
-    if (!targetKey) return null;
-    return list.find((item) => normalizeIngredientKey(item.nombre) === targetKey) || null;
+    const canonicalTarget = getIngredientCanonicalKey(ingredientName);
+    if (!canonicalTarget) return null;
+    return list.find((item) => getIngredientCanonicalKey(item.nombre) === canonicalTarget) || null;
   },
 
   async pushToGitHub(items) {

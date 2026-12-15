@@ -1,3 +1,7 @@
+// ARCHIVO: src/services/recommendationService.js
+
+import { getIngredientCanonicalKey } from './pantryService';
+
 export function getCurrentSeason(date = new Date()) {
   const month = date.getMonth() + 1;
   if (month >= 3 && month <= 5) return 'primavera';
@@ -7,19 +11,18 @@ export function getCurrentSeason(date = new Date()) {
 }
 
 export function getDaysSinceLastCooked(recipe) {
-  const history = recipe.historial_cocinado;
-  if (!Array.isArray(history) || history.length === 0) return 999;
+  const history = recipe.historial_cocinado || [];
+  if (history.length === 0) return 999;
 
   const sorted = [...history].sort();
-  const lastStr = sorted[sorted.length - 1];
-  const [y, m, d] = lastStr.split('-').map(Number);
-  if (!y || !m || !d) return 999;
-
+  const lastDateStr = sorted[sorted.length - 1];
+  const [y, m, d] = lastDateStr.split('-').map(Number);
   const lastDate = new Date(y, m - 1, d);
   const now = new Date();
-  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diffDays = Math.floor((todayMidnight - lastDate) / (1000 * 60 * 60 * 24));
-  return Math.max(0, diffDays);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  const diffMs = today - lastDate;
+  return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
 }
 
 export function getRecommendedRecipes(
@@ -27,65 +30,60 @@ export function getRecommendedRecipes(
   { pantryText = '', maxTime = 0, onlyCurrentSeason = false } = {}
 ) {
   const currentSeason = getCurrentSeason();
-  const pantryTerms = pantryText
+  const pantryTokens = pantryText
     .split(',')
-    .map((item) => item.trim().toLowerCase())
+    .map((t) => getIngredientCanonicalKey(t))
     .filter(Boolean);
 
   return recipes
-    .filter((recipe) => {
-      if (maxTime > 0 && (recipe.tiempo_minutos || 0) > maxTime) return false;
-
-      if (onlyCurrentSeason) {
-        const temps = recipe.temporada || ['todas'];
-        if (!temps.includes('todas') && !temps.includes(currentSeason)) return false;
-      }
-
-      return true;
-    })
     .map((recipe) => {
       const daysAgo = getDaysSinceLastCooked(recipe);
-      const availableTuppers = Math.max(0, Number(recipe.raciones_disponibles) || 0);
-      const ings = recipe.ingredientes || [];
-      let matchPercent = null;
-      let matchedCount = 0;
+      const stock = recipe.raciones_disponibles || 0;
+      const inSeason =
+        recipe.temporada.includes('todas') || recipe.temporada.includes(currentSeason);
 
-      if (pantryTerms.length > 0 && ings.length > 0) {
-        matchedCount = ings.filter((ing) => {
-          const ingName = (ing.nombre || '').toLowerCase();
-          return pantryTerms.some((term) => ingName.includes(term) || term.includes(ingName));
+      let matchPercent = null;
+      if (pantryTokens.length > 0 && recipe.ingredientes?.length > 0) {
+        const matchedCount = recipe.ingredientes.filter((ing) => {
+          const ingKey = getIngredientCanonicalKey(ing.nombre);
+          return pantryTokens.some((tok) => ingKey.includes(tok) || tok.includes(ingKey));
         }).length;
-        matchPercent = Math.round((matchedCount / ings.length) * 100);
+        matchPercent = Math.round((matchedCount / recipe.ingredientes.length) * 100);
       }
 
       return {
         ...recipe,
         _daysAgo: daysAgo,
-        _availableTuppers: availableTuppers,
+        _inSeason: inSeason,
         _matchPercent: matchPercent,
-        _matchedCount: matchedCount
+        _hasStock: stock > 0
       };
     })
-    .filter((recipe) => {
-      if (pantryTerms.length > 0) return recipe._matchedCount > 0;
+    .filter((r) => {
+      if (maxTime > 0 && r.tiempo_minutos > maxTime) return false;
+      if (onlyCurrentSeason && !r._inSeason) return false;
+      if (pantryTokens.length > 0 && r._matchPercent === 0) return false;
       return true;
     })
     .sort((a, b) => {
-      // 1. Mayor coincidencia de ingredientes si hay filtro de búsqueda
-      if (pantryTerms.length > 0 && b._matchPercent !== a._matchPercent) {
+      // 1. Priorizar platos SIN tuppers acumulados en nevera frente a los que ya tienen tuppers
+      if (a._hasStock !== b._hasStock) return a._hasStock ? 1 : -1;
+
+      // 2. Si ambos tienen tuppers, poner al final el que más tuppers acumula
+      if (a._hasStock && b._hasStock) {
+        const stockDiff = (a.raciones_disponibles || 0) - (b.raciones_disponibles || 0);
+        if (stockDiff !== 0) return stockDiff;
+      }
+
+      // 3. Coincidencia con ingredientes buscados
+      if (a._matchPercent !== null && b._matchPercent !== null && b._matchPercent !== a._matchPercent) {
         return b._matchPercent - a._matchPercent;
       }
-      // 2. Priorizar siempre recetas SIN tuppers frente a las que ya tienen tuppers en nevera
-      const aHasTuppers = a._availableTuppers > 0 ? 1 : 0;
-      const bHasTuppers = b._availableTuppers > 0 ? 1 : 0;
-      if (aHasTuppers !== bHasTuppers) {
-        return aHasTuppers - bHasTuppers;
-      }
-      // 3. Si ambas tienen tuppers, priorizar la que tenga menos tuppers restantes
-      if (a._availableTuppers !== b._availableTuppers) {
-        return a._availableTuppers - b._availableTuppers;
-      }
-      // 4. Recetas que hace más días que no se cocinan
-      return b._daysAgo - a._daysAgo;
+
+      // 4. Rotación por días transcurridos desde la última vez cocinada
+      if (b._daysAgo !== a._daysAgo) return b._daysAgo - a._daysAgo;
+
+      // 5. Prioridad de temporada
+      return (b._inSeason ? 1 : 0) - (a._inSeason ? 1 : 0);
     });
 }

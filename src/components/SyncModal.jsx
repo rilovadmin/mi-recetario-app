@@ -1,3 +1,5 @@
+// ARCHIVO: src/components/SyncModal.jsx
+
 import { useState } from 'react';
 import { X, Cloud, Check, Unlink } from 'lucide-react';
 import { storageService } from '../services/storageService';

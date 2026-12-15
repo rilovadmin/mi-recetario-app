@@ -1,3 +1,5 @@
+// ARCHIVO: src/components/PantryView.jsx
+
 import { useState } from 'react';
 import { Package, Plus, Trash2, Search } from 'lucide-react';
 import { pantryService, PANTRY_STATES } from '../services/pantryService';
@@ -7,11 +9,29 @@ const CATEGORIAS = [
   'lacteos', 'legumbres', 'congelados', 'otros'
 ];
 
-export default function PantryView({ items = [], onUpdatePantry }) {
+const STATUS_CONFIG = [
+  {
+    id: PANTRY_STATES.TENGO,
+    label: 'Tengo',
+    activeClass: 'bg-emerald-600 text-white border-emerald-600'
+  },
+  {
+    id: PANTRY_STATES.POCO,
+    label: 'Queda poco',
+    activeClass: 'bg-amber-500 text-white border-amber-500'
+  },
+  {
+    id: PANTRY_STATES.AGOTADO,
+    label: 'Agotado',
+    activeClass: 'bg-red-600 text-white border-red-600'
+  }
+];
+
+export default function PantryView({ items, onUpdatePantry }) {
   const [nombre, setNombre] = useState('');
   const [categoria, setCategoria] = useState('despensa');
   const [estadoInicial, setEstadoInicial] = useState(PANTRY_STATES.TENGO);
-  const [filterStatus, setFilterStatus] = useState('all'); // 'all' | 'low' | 'tengo'
+  const [filterStatus, setFilterStatus] = useState('all');
   const [search, setSearch] = useState('');
 
   const handleAdd = (e) => {
@@ -26,64 +46,54 @@ export default function PantryView({ items = [], onUpdatePantry }) {
     setNombre('');
   };
 
-  const handleStatusChange = (id, newStatus) => {
-    const updated = pantryService.updateStatus(id, newStatus);
+  const handleStatusChange = (id, nextStatus) => {
+    const updated = pantryService.updateStatus(id, nextStatus);
     onUpdatePantry(updated);
   };
 
-  const handleDelete = (id) => {
+  const handleRemove = (id) => {
     const updated = pantryService.removeItem(id);
     onUpdatePantry(updated);
   };
 
-  const lowCount = items.filter(
-    (i) => i.estado === PANTRY_STATES.POCO || i.estado === PANTRY_STATES.AGOTADO
-  ).length;
+  const counts = {
+    all: items.length,
+    tengo: items.filter((i) => i.estado === PANTRY_STATES.TENGO).length,
+    poco: items.filter((i) => i.estado === PANTRY_STATES.POCO).length,
+    agotado: items.filter((i) => i.estado === PANTRY_STATES.AGOTADO).length
+  };
 
   const filteredItems = items
     .filter((item) => {
-      if (filterStatus === 'low') {
-        return item.estado === PANTRY_STATES.POCO || item.estado === PANTRY_STATES.AGOTADO;
-      }
-      if (filterStatus === 'tengo') {
-        return item.estado === PANTRY_STATES.TENGO;
-      }
+      if (filterStatus !== 'all' && item.estado !== filterStatus) return false;
+      if (search && !item.nombre.toLowerCase().includes(search.toLowerCase())) return false;
       return true;
     })
-    .filter((item) => item.nombre.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => {
-      const order = {
-        [PANTRY_STATES.AGOTADO]: 0,
-        [PANTRY_STATES.POCO]: 1,
-        [PANTRY_STATES.TENGO]: 2
-      };
-      return order[a.estado] - order[b.estado];
+      const order = { agotado: 0, poco: 1, tengo: 2 };
+      if (order[a.estado] !== order[b.estado]) return order[a.estado] - order[b.estado];
+      return a.nombre.localeCompare(b.nombre);
     });
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6">
       <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Package className="w-5 h-5 text-emerald-600" />
-            <h2 className="font-bold text-lg text-stone-800">Despensa e Imprescindibles</h2>
-          </div>
-          {lowCount > 0 && (
-            <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">
-              {lowCount} por reponer
-            </span>
-          )}
+        <div className="flex items-center gap-2">
+          <Package className="w-5 h-5 text-emerald-600" />
+          <h2 className="font-bold text-lg text-stone-800">Mi Despensa (Imprescindibles en casa)</h2>
         </div>
 
         <p className="text-xs text-stone-500 leading-relaxed">
-          Los ingredientes en estado <strong>Tengo</strong> no se pedirán en la lista de la compra aunque los use una receta. Cuando los marques como <strong>Queda poco</strong> o <strong>Agotado</strong>, aparecerán automáticamente para comprar.
+          Añade aquí los ingredientes que sueles tener siempre (aceite, sal, ajo, arroz, huevos...). Si están en{' '}
+          <strong className="text-emerald-700">Tengo</strong>, no aparecerán en la lista de la compra. Si los marcas como{' '}
+          <strong className="text-amber-700">Queda poco</strong> o <strong className="text-red-700">Agotado</strong>, saltarán automáticamente a la compra.
         </p>
 
-        <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+        {/* Formulario para añadir */}
+        <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
           <input
             type="text"
-            required
-            placeholder="Ej: Aceite de oliva, pimienta negra, sal..."
+            placeholder="Ej: Aceite de oliva, ajo, arroz..."
             value={nombre}
             onChange={(e) => setNombre(e.target.value)}
             className="sm:col-span-5 rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -92,17 +102,17 @@ export default function PantryView({ items = [], onUpdatePantry }) {
           <select
             value={categoria}
             onChange={(e) => setCategoria(e.target.value)}
-            className="sm:col-span-3 rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white capitalize focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="sm:col-span-3 rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white capitalize"
           >
-            {CATEGORIAS.map((c) => (
-              <option key={c} value={c}>{c}</option>
+            {CATEGORIAS.map((cat) => (
+              <option key={cat} value={cat}>{cat}</option>
             ))}
           </select>
 
           <select
             value={estadoInicial}
             onChange={(e) => setEstadoInicial(e.target.value)}
-            className="sm:col-span-2 rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="sm:col-span-2 rounded-lg border border-stone-300 px-2.5 py-2 text-sm bg-white"
           >
             <option value={PANTRY_STATES.TENGO}>Tengo</option>
             <option value={PANTRY_STATES.POCO}>Queda poco</option>
@@ -111,131 +121,101 @@ export default function PantryView({ items = [], onUpdatePantry }) {
 
           <button
             type="submit"
-            className="sm:col-span-2 flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm font-medium hover:bg-emerald-700 cursor-pointer"
+            className="sm:col-span-2 flex items-center justify-center gap-1 px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 cursor-pointer"
           >
             <Plus className="w-4 h-4" /> Añadir
           </button>
         </form>
       </div>
 
-      {/* Filtros y buscador */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-stone-200 w-fit">
-          <button
-            type="button"
-            onClick={() => setFilterStatus('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              filterStatus === 'all'
-                ? 'bg-emerald-600 text-white'
-                : 'text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            Todos ({items.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterStatus('low')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              filterStatus === 'low'
-                ? 'bg-amber-500 text-white'
-                : 'text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            Por reponer ({lowCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterStatus('tengo')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              filterStatus === 'tengo'
-                ? 'bg-emerald-600 text-white'
-                : 'text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            Tengo ({items.length - lowCount})
-          </button>
+      {/* Filtros y listado */}
+      <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { id: 'all', label: `Todos (${counts.all})` },
+              { id: PANTRY_STATES.AGOTADO, label: `Agotados (${counts.agotado})` },
+              { id: PANTRY_STATES.POCO, label: `Queda poco (${counts.poco})` },
+              { id: PANTRY_STATES.TENGO, label: `Tengo (${counts.tengo})` }
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setFilterStatus(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
+                  filterStatus === tab.id
+                    ? 'bg-stone-800 text-white border-stone-800'
+                    : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-56">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              placeholder="Filtrar despensa..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full rounded-lg border border-stone-200 pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
         </div>
 
-        <div className="relative flex-1 max-w-xs">
-          <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            placeholder="Filtrar despensa..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-white rounded-xl border border-stone-200 pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-        </div>
-      </div>
-
-      {/* Listado de productos */}
-      {filteredItems.length === 0 ? (
-        <div className="text-center py-12 bg-white rounded-2xl border border-stone-200">
-          <Package className="w-10 h-10 text-stone-300 mx-auto mb-2" />
-          <p className="text-stone-500 text-sm">No hay ingredientes en esta vista.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {filteredItems.map((item) => (
-            <div
-              key={item.id}
-              className="bg-white rounded-xl border border-stone-200 p-3.5 flex items-center justify-between gap-3"
-            >
-              <div className="min-w-0">
-                <p className="font-semibold text-stone-900 capitalize truncate">{item.nombre}</p>
-                <span className="text-xs text-stone-400 capitalize">{item.categoria}</span>
-              </div>
-
-              <div className="flex items-center gap-2 flex-shrink-0">
-                <div className="inline-flex rounded-lg border border-stone-200 overflow-hidden text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(item.id, PANTRY_STATES.TENGO)}
-                    className={`px-2.5 py-1.5 cursor-pointer transition-colors ${
-                      item.estado === PANTRY_STATES.TENGO
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-white text-stone-600 hover:bg-stone-50'
-                    }`}
-                  >
-                    Tengo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(item.id, PANTRY_STATES.POCO)}
-                    className={`px-2.5 py-1.5 border-x border-stone-200 cursor-pointer transition-colors ${
-                      item.estado === PANTRY_STATES.POCO
-                        ? 'bg-amber-500 text-white'
-                        : 'bg-white text-stone-600 hover:bg-stone-50'
-                    }`}
-                  >
-                    Queda poco
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(item.id, PANTRY_STATES.AGOTADO)}
-                    className={`px-2.5 py-1.5 cursor-pointer transition-colors ${
-                      item.estado === PANTRY_STATES.AGOTADO
-                        ? 'bg-red-600 text-white'
-                        : 'bg-white text-stone-600 hover:bg-stone-50'
-                    }`}
-                  >
-                    Agotado
-                  </button>
+        {filteredItems.length === 0 ? (
+          <p className="text-sm text-stone-400 text-center py-10">
+            No hay ingredientes en esta vista de tu despensa.
+          </p>
+        ) : (
+          <ul className="divide-y divide-stone-100">
+            {filteredItems.map((item) => (
+              <li
+                key={item.id}
+                className="py-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div>
+                  <span className="font-semibold text-sm text-stone-800 capitalize">
+                    {item.nombre}
+                  </span>
+                  <span className="ml-2 text-xs px-2 py-0.5 rounded bg-stone-100 text-stone-500 capitalize">
+                    {item.categoria}
+                  </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleDelete(item.id)}
-                  className="p-1.5 text-stone-400 hover:text-red-500 cursor-pointer"
-                  title="Eliminar de despensa"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+                <div className="flex items-center gap-2">
+                  <div className="flex rounded-lg border border-stone-200 overflow-hidden">
+                    {STATUS_CONFIG.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => handleStatusChange(item.id, st.id)}
+                        className={`px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                          item.estado === st.id
+                            ? st.activeClass
+                            : 'bg-white text-stone-600 hover:bg-stone-50'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemove(item.id)}
+                    className="p-1.5 text-stone-400 hover:text-red-500 cursor-pointer"
+                    title="Eliminar de despensa"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

@@ -1,10 +1,17 @@
+// ARCHIVO: src/components/WeekendPlanner.jsx
+
 import { useState, useEffect } from 'react';
 import {
   CalendarDays, ShoppingCart, Sparkles, RotateCcw, Check, Users,
-  Flame, Snowflake, PackagePlus, PackageCheck, ChevronDown, ChevronUp, Undo2, Plus, X, History
+  Flame, Snowflake, PackagePlus, PackageCheck, ChevronDown, ChevronUp, Undo2, Plus, X, History, Trash2
 } from 'lucide-react';
 import { getRecommendedRecipes } from '../services/recommendationService';
-import { pantryService, PANTRY_STATES, normalizeIngredientName } from '../services/pantryService';
+import {
+  pantryService,
+  PANTRY_STATES,
+  getIngredientCanonicalKey,
+  formatIngredientPlural
+} from '../services/pantryService';
 import { getCycleDays, getSaturdayCycleStart } from '../services/historyService';
 
 const CHECKED_KEY = 'recetario_shopping_checked_v1';
@@ -12,6 +19,11 @@ const CHECKED_KEY = 'recetario_shopping_checked_v1';
 const MEALS = [
   { id: 'comida', label: 'Comida' },
   { id: 'cena', label: 'Cena' }
+];
+
+const CATEGORY_ORDER = [
+  'verduras', 'frutas', 'carniceria', 'pescaderia',
+  'lacteos', 'legumbres', 'congelados', 'despensa', 'otros'
 ];
 
 function toPlainObject(val) {
@@ -59,8 +71,10 @@ export default function WeekendPlanner({
   pantryItems = [],
   weekStart,
   slots,
+  checkedItems: externalCheckedItems,
   onUpdateSlots,
   onUpdatePantry,
+  onUpdateCheckedItems,
   onCompletePlannerDish,
   onUndoPlannerDish,
   onSelectRecipe,
@@ -68,23 +82,40 @@ export default function WeekendPlanner({
 }) {
   const [addingToSlot, setAddingToSlot] = useState(null);
   const [showCoveredPantry, setShowCoveredPantry] = useState(false);
-  const [checkedItems, setCheckedItems] = useState(loadCheckedItems);
+  const [localCheckedItems, setLocalCheckedItems] = useState(loadCheckedItems);
 
   const safeRecipes = Array.isArray(recipes) ? recipes : [];
   const safePantry = Array.isArray(pantryItems) ? pantryItems : [];
   const safeSlots = toPlainObject(slots);
+  const checkedItems = externalCheckedItems
+    ? toPlainObject(externalCheckedItems)
+    : localCheckedItems;
+
   const validWeekStart =
     typeof weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(weekStart)
       ? weekStart
       : getSaturdayCycleStart();
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CHECKED_KEY, JSON.stringify(toPlainObject(checkedItems)));
-    } catch {
-      // Ignorar si el almacenamiento local está lleno
+    if (externalCheckedItems) {
+      try {
+        localStorage.setItem(CHECKED_KEY, JSON.stringify(toPlainObject(externalCheckedItems)));
+      } catch {
+        // Ignorar si el almacenamiento está lleno
+      }
     }
-  }, [checkedItems]);
+  }, [externalCheckedItems]);
+
+  const updateChecked = (updater) => {
+    const next = toPlainObject(typeof updater === 'function' ? updater(checkedItems) : updater);
+    setLocalCheckedItems(next);
+    try {
+      localStorage.setItem(CHECKED_KEY, JSON.stringify(next));
+    } catch {
+      // Ignorar si el almacenamiento está lleno
+    }
+    onUpdateCheckedItems?.(next);
+  };
 
   const cycleDays = getCycleDays(validWeekStart);
   const allSlots = cycleDays.flatMap((day) =>
@@ -97,12 +128,32 @@ export default function WeekendPlanner({
     }))
   );
 
+  // Calcular tuppers ya comprometidos en platos pendientes de esta semana
+  const reservedTuppersByRecipe = (() => {
+    const map = {};
+    for (const slot of allSlots) {
+      for (const dish of getSlotDishes(safeSlots[slot.key])) {
+        if (!dish.completed && dish.mode === 'tupper') {
+          map[dish.recipeId] = (map[dish.recipeId] || 0) + (Number(dish.racionesComer) || 0);
+        }
+      }
+    }
+    return map;
+  })();
+
+  const getFreeTuppersForRecipe = (recipeId) => {
+    const recipe = safeRecipes.find((r) => r.id === recipeId);
+    const totalStock = recipe?.raciones_disponibles || 0;
+    const reserved = reservedTuppersByRecipe[recipeId] || 0;
+    return Math.max(0, totalStock - reserved);
+  };
+
   const buildDefaultDish = (recipeId) => {
     const recipe = safeRecipes.find((r) => r.id === recipeId);
-    const stock = recipe?.raciones_disponibles || 0;
+    const freeStock = getFreeTuppersForRecipe(recipeId);
     const base = recipe?.raciones_base || 2;
-    const defaultMode = stock > 0 ? 'tupper' : 'cook';
-    const defaultComer = defaultMode === 'tupper' ? Math.min(2, stock) : Math.min(2, base);
+    const defaultMode = freeStock > 0 ? 'tupper' : 'cook';
+    const defaultComer = defaultMode === 'tupper' ? Math.min(2, freeStock) : Math.min(2, base);
 
     return {
       uid: crypto.randomUUID(),
@@ -264,14 +315,14 @@ export default function WeekendPlanner({
       return;
     }
     onUpdateSlots?.({});
-    setCheckedItems({});
+    updateChecked({});
   };
 
   // --- LISTA DE LA COMPRA INTELIGENTE ---
   const { shoppingByCategory, coveredByPantry } = (() => {
     const aggregated = {};
 
-    // 1. Sumar ingredientes de todos los platos pendientes en modo "Cocinar"
+    // 1. Sumar solo platos pendientes (no hechos) en modo "Cocinar"
     for (const slot of allSlots) {
       const dishes = getSlotDishes(safeSlots[slot.key]);
       for (const entry of dishes) {
@@ -280,19 +331,22 @@ export default function WeekendPlanner({
         const recipe = safeRecipes.find((r) => r.id === entry.recipeId);
         if (!recipe) continue;
 
-        const factor = entry.racionesCocinar / (recipe.raciones_base || 1);
+        const baseRaciones = Number(recipe.raciones_base) || 1;
+        const factor = entry.racionesCocinar / baseRaciones;
 
         for (const ing of recipe.ingredientes || []) {
-          const normName = normalizeIngredientName(ing.nombre);
-          if (!normName) continue;
+          if (!ing || typeof ing.nombre !== 'string') continue;
+          const canonicalKey = getIngredientCanonicalKey(ing.nombre);
+          if (!canonicalKey) continue;
 
-          const key = `${normName}__${ing.unidad}`;
+          const unidad = ing.unidad || 'ud';
+          const key = `${canonicalKey}__${unidad}`;
           if (!aggregated[key]) {
             aggregated[key] = {
               key,
-              normName,
-              nombre: ing.nombre.trim(),
-              unidad: ing.unidad,
+              canonicalKey,
+              nombre: formatIngredientPlural(ing.nombre.trim()),
+              unidad,
               categoria: ing.categoria || 'otros',
               cantidad: 0,
               fromRecipe: true,
@@ -306,13 +360,11 @@ export default function WeekendPlanner({
 
     const toBuyList = [];
     const coveredList = [];
-    const includedNormalizedNames = new Set();
+    const includedCanonicalNames = new Set();
 
-    // 2. Filtrar contra Despensa:
-    //    - Si coincide en Despensa y está en "Tengo" -> NO sale en lista de compra (va a coveredByPantry).
-    //    - Si NO está en Despensa o está en "Agotado" / "Queda poco" -> SÍ sale en lista de compra.
+    // 2. Cruzar con Despensa (ignora mayúsculas, tildes y plurales)
     for (const item of Object.values(aggregated)) {
-      includedNormalizedNames.add(item.normName);
+      includedCanonicalNames.add(item.canonicalKey);
       const pantryMatch = pantryService.findMatch(item.nombre, safePantry);
 
       if (pantryMatch && pantryMatch.estado === PANTRY_STATES.TENGO) {
@@ -326,15 +378,16 @@ export default function WeekendPlanner({
       }
     }
 
-    // 3. Añadir ingredientes de Despensa marcados como "Agotado" o "Queda poco" aunque no estén en recetas
+    // 3. Añadir básicos de Despensa en "Queda poco" o "Agotado" aunque no estén en recetas
     for (const pItem of safePantry) {
+      if (!pItem || typeof pItem.nombre !== 'string') continue;
       if (pItem.estado === PANTRY_STATES.POCO || pItem.estado === PANTRY_STATES.AGOTADO) {
-        const normName = normalizeIngredientName(pItem.nombre);
-        if (!includedNormalizedNames.has(normName)) {
+        const canonicalKey = getIngredientCanonicalKey(pItem.nombre);
+        if (canonicalKey && !includedCanonicalNames.has(canonicalKey)) {
           toBuyList.push({
-            key: `pantry_${pItem.id}`,
-            normName,
-            nombre: pItem.nombre.trim(),
+            key: `pantry_${pItem.id || canonicalKey}`,
+            canonicalKey,
+            nombre: formatIngredientPlural(pItem.nombre.trim()),
             unidad: 'reponer',
             categoria: pItem.categoria || 'despensa',
             cantidad: 0,
@@ -346,22 +399,31 @@ export default function WeekendPlanner({
       }
     }
 
-    // 4. Agrupar por sección del supermercado
+    // 4. Ordenar por pasillos del supermercado
     const grouped = {};
     for (const item of toBuyList) {
-      if (!grouped[item.categoria]) grouped[item.categoria] = [];
-      grouped[item.categoria].push(item);
+      const cat = item.categoria || 'otros';
+      if (!grouped[cat]) grouped[cat] = [];
+      grouped[cat].push(item);
     }
 
-    return { shoppingByCategory: grouped, coveredByPantry: coveredList };
+    const orderedGrouped = {};
+    const sortedCategories = Object.keys(grouped).sort((a, b) => {
+      const idxA = CATEGORY_ORDER.indexOf(a);
+      const idxB = CATEGORY_ORDER.indexOf(b);
+      return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
+    });
+
+    for (const cat of sortedCategories) {
+      orderedGrouped[cat] = grouped[cat];
+    }
+
+    return { shoppingByCategory: orderedGrouped, coveredByPantry: coveredList };
   })();
 
   const handleToggleCheck = (item) => {
     const nextChecked = !checkedItems[item.key];
-    setCheckedItems({
-      ...checkedItems,
-      [item.key]: nextChecked
-    });
+    updateChecked((prev) => ({ ...toPlainObject(prev), [item.key]: nextChecked }));
 
     if (
       nextChecked &&
@@ -370,6 +432,10 @@ export default function WeekendPlanner({
       const updatedPantry = pantryService.markAsReplenished(item.nombre);
       onUpdatePantry?.(updatedPantry);
     }
+  };
+
+  const handleClearChecked = () => {
+    updateChecked({});
   };
 
   const handleMoveToPantry = (e, item) => {
@@ -384,10 +450,11 @@ export default function WeekendPlanner({
 
   const formatQty = (num) => (Number.isInteger(num) ? num : Number(num.toFixed(1)));
   const hasItemsToBuy = Object.keys(shoppingByCategory).length > 0;
+  const hasAnyChecked = Object.values(checkedItems).some(Boolean);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Columna izquierda: Planificador Semanal (Sábado a Viernes) */}
+      {/* Columna izquierda: Calendario Semanal (Sábado a Viernes) */}
       <div className="lg:col-span-7 space-y-4">
         <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3">
@@ -473,22 +540,30 @@ export default function WeekendPlanner({
                             className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           >
                             <option value="">-- Libre (elegir plato) --</option>
-                            {safeRecipes.map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.titulo}
-                                {(r.raciones_disponibles || 0) > 0
-                                  ? ` (${r.raciones_disponibles} en nevera)`
-                                  : ''}
-                              </option>
-                            ))}
+                            {safeRecipes.map((r) => {
+                              const free = getFreeTuppersForRecipe(r.id);
+                              return (
+                                <option key={r.id} value={r.id}>
+                                  {r.titulo}
+                                  {free > 0 ? ` (${free} en nevera)` : ''}
+                                </option>
+                              );
+                            })}
                           </select>
                         )}
 
-                        {dishes.map((entry, idx) => {
-                          const assignedRecipe = safeRecipes.find(
-                            (r) => r.id === entry.recipeId
-                          );
-                          const stockDisponible = assignedRecipe?.raciones_disponibles || 0;
+                        {dishes.map((entry, dishIdx) => {
+                          const assignedRecipe = safeRecipes.find((r) => r.id === entry.recipeId);
+                          if (!assignedRecipe) return null;
+
+                          const totalStock = assignedRecipe.raciones_disponibles || 0;
+                          const otherReserved =
+                            (reservedTuppersByRecipe[entry.recipeId] || 0) -
+                            (!entry.completed && entry.mode === 'tupper'
+                              ? entry.racionesComer
+                              : 0);
+                          const maxTuppersAvailable = Math.max(0, totalStock - otherReserved);
+
                           const sobrasCalculadas =
                             entry.mode === 'cook'
                               ? Math.max(0, entry.racionesCocinar - entry.racionesComer)
@@ -497,7 +572,7 @@ export default function WeekendPlanner({
                           return (
                             <div
                               key={entry.uid}
-                              className={`p-2.5 rounded-lg border space-y-2 transition-colors ${
+                              className={`p-2.5 rounded-lg border space-y-2 ${
                                 entry.completed
                                   ? 'bg-emerald-50/60 border-emerald-200'
                                   : 'bg-stone-50/60 border-stone-200/80'
@@ -505,8 +580,8 @@ export default function WeekendPlanner({
                             >
                               <div className="flex items-center gap-2">
                                 {dishes.length > 1 && (
-                                  <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-stone-200 text-stone-700">
-                                    {idx + 1}º
+                                  <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-stone-200 text-stone-700">
+                                    {dishIdx + 1}º
                                   </span>
                                 )}
 
@@ -516,27 +591,26 @@ export default function WeekendPlanner({
                                   onChange={(e) =>
                                     changeDishRecipe(slotKey, entry.uid, e.target.value)
                                   }
-                                  className="flex-1 min-w-0 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-sm disabled:opacity-65 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                  className="flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-sm disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                 >
-                                  {safeRecipes.map((r) => (
-                                    <option key={r.id} value={r.id}>
-                                      {r.titulo}
-                                      {(r.raciones_disponibles || 0) > 0
-                                        ? ` (${r.raciones_disponibles} en nevera)`
-                                        : ''}
-                                    </option>
-                                  ))}
+                                  {safeRecipes.map((r) => {
+                                    const free = getFreeTuppersForRecipe(r.id);
+                                    return (
+                                      <option key={r.id} value={r.id}>
+                                        {r.titulo}
+                                        {free > 0 ? ` (${free} en nevera)` : ''}
+                                      </option>
+                                    );
+                                  })}
                                 </select>
 
-                                {assignedRecipe && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onSelectRecipe?.(assignedRecipe)}
-                                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-600 hover:bg-stone-50 cursor-pointer"
-                                  >
-                                    Ver
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectRecipe?.(assignedRecipe)}
+                                  className="px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-600 hover:bg-stone-50 cursor-pointer"
+                                >
+                                  Ver
+                                </button>
 
                                 <button
                                   type="button"
@@ -548,8 +622,8 @@ export default function WeekendPlanner({
                                 </button>
                               </div>
 
-                              {/* Controles Cocinar vs Tupper y raciones */}
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-stone-200/60">
+                              <div className="pt-1.5 border-t border-stone-200/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                {/* Selector Cocinar vs Tupper */}
                                 <div className="flex rounded-md border border-stone-200 overflow-hidden font-medium">
                                   <button
                                     type="button"
@@ -559,32 +633,47 @@ export default function WeekendPlanner({
                                     }
                                     className={`flex items-center gap-1 px-2 py-1 cursor-pointer ${
                                       entry.mode === 'cook'
-                                        ? 'bg-amber-500 text-white'
-                                        : 'bg-white text-stone-600'
-                                    }`}
+                                        ? 'bg-amber-600 text-white'
+                                        : 'bg-white text-stone-600 hover:bg-stone-50'
+                                    } disabled:opacity-60`}
                                   >
                                     <Flame className="w-3 h-3" /> Cocinar
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={entry.completed}
+                                    disabled={
+                                      entry.completed ||
+                                      (maxTuppersAvailable <= 0 && entry.mode !== 'tupper')
+                                    }
                                     onClick={() =>
-                                      updateDishField(slotKey, entry.uid, { mode: 'tupper' })
+                                      updateDishField(slotKey, entry.uid, {
+                                        mode: 'tupper',
+                                        racionesComer: Math.min(
+                                          entry.racionesComer || 1,
+                                          Math.max(1, maxTuppersAvailable)
+                                        )
+                                      })
+                                    }
+                                    title={
+                                      maxTuppersAvailable <= 0
+                                        ? 'No hay tuppers libres en nevera'
+                                        : `Usar tupper (${maxTuppersAvailable} disp.)`
                                     }
                                     className={`flex items-center gap-1 px-2 py-1 cursor-pointer ${
                                       entry.mode === 'tupper'
                                         ? 'bg-sky-600 text-white'
-                                        : 'bg-white text-stone-600'
-                                    }`}
+                                        : 'bg-white text-stone-600 hover:bg-stone-50'
+                                    } disabled:opacity-40`}
                                   >
-                                    <Snowflake className="w-3 h-3" /> Tupper ({stockDisponible})
+                                    <Snowflake className="w-3 h-3" /> Tupper ({maxTuppersAvailable})
                                   </button>
                                 </div>
 
+                                {/* Controles de raciones según modo */}
                                 {entry.mode === 'cook' ? (
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <div className="flex items-center gap-1 bg-white px-2 py-0.5 rounded border border-stone-200">
-                                      <span className="text-stone-500">Cocinar:</span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <div className="flex items-center gap-1 bg-stone-50 px-2 py-0.5 rounded border border-stone-200">
+                                      <span className="text-stone-500">Hacer:</span>
                                       <button
                                         type="button"
                                         disabled={entry.completed}
@@ -593,7 +682,7 @@ export default function WeekendPlanner({
                                             racionesCocinar: Math.max(1, entry.racionesCocinar - 1)
                                           })
                                         }
-                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                        className="px-1 font-bold cursor-pointer"
                                       >
                                         -
                                       </button>
@@ -606,15 +695,15 @@ export default function WeekendPlanner({
                                             racionesCocinar: entry.racionesCocinar + 1
                                           })
                                         }
-                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                        className="px-1 font-bold cursor-pointer"
                                       >
                                         +
                                       </button>
                                     </div>
 
-                                    <div className="flex items-center gap-1 bg-white px-2 py-0.5 rounded border border-stone-200">
+                                    <div className="flex items-center gap-1 bg-stone-50 px-2 py-0.5 rounded border border-stone-200">
                                       <Users className="w-3 h-3 text-emerald-600" />
-                                      <span>Comer:</span>
+                                      <span className="text-stone-500">Comer:</span>
                                       <button
                                         type="button"
                                         disabled={entry.completed}
@@ -623,17 +712,14 @@ export default function WeekendPlanner({
                                             racionesComer: Math.max(1, entry.racionesComer - 1)
                                           })
                                         }
-                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                        className="px-1 font-bold cursor-pointer"
                                       >
                                         -
                                       </button>
                                       <span className="font-bold">{entry.racionesComer}</span>
                                       <button
                                         type="button"
-                                        disabled={
-                                          entry.completed ||
-                                          entry.racionesComer >= entry.racionesCocinar
-                                        }
+                                        disabled={entry.completed}
                                         onClick={() =>
                                           updateDishField(slotKey, entry.uid, {
                                             racionesComer: Math.min(
@@ -642,20 +728,20 @@ export default function WeekendPlanner({
                                             )
                                           })
                                         }
-                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                        className="px-1 font-bold cursor-pointer"
                                       >
                                         +
                                       </button>
                                     </div>
 
                                     {sobrasCalculadas > 0 && !entry.completed && (
-                                      <span className="text-[11px] font-medium text-sky-700 bg-sky-50 px-2 py-0.5 rounded">
-                                        +{sobrasCalculadas} a nevera
+                                      <span className="text-[11px] font-medium text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded">
+                                        +{sobrasCalculadas} nevera
                                       </span>
                                     )}
                                   </div>
                                 ) : (
-                                  <div className="flex flex-wrap items-center gap-2">
+                                  <div className="flex items-center gap-1.5">
                                     <div className="flex items-center gap-1 bg-sky-50/70 px-2 py-0.5 rounded border border-sky-200">
                                       <Users className="w-3 h-3 text-sky-600" />
                                       <span>Comer:</span>
@@ -667,17 +753,23 @@ export default function WeekendPlanner({
                                             racionesComer: Math.max(1, entry.racionesComer - 1)
                                           })
                                         }
-                                        className="px-1 font-bold cursor-pointer disabled:opacity-40"
+                                        className="px-1 font-bold cursor-pointer"
                                       >
                                         -
                                       </button>
                                       <span className="font-bold">{entry.racionesComer}</span>
                                       <button
                                         type="button"
-                                        disabled={entry.completed}
+                                        disabled={
+                                          entry.completed ||
+                                          entry.racionesComer >= Math.max(1, maxTuppersAvailable)
+                                        }
                                         onClick={() =>
                                           updateDishField(slotKey, entry.uid, {
-                                            racionesComer: entry.racionesComer + 1
+                                            racionesComer: Math.min(
+                                              Math.max(1, maxTuppersAvailable),
+                                              entry.racionesComer + 1
+                                            )
                                           })
                                         }
                                         className="px-1 font-bold cursor-pointer disabled:opacity-40"
@@ -691,23 +783,14 @@ export default function WeekendPlanner({
                                   </div>
                                 )}
 
+                                {/* Botón Hecho / Guardado */}
                                 {!entry.completed ? (
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleToggleCompleted(
-                                        slotKey,
-                                        entry.uid,
-                                        day.dateStr,
-                                        meal.id
-                                      )
+                                      handleToggleCompleted(slotKey, entry.uid, day.dateStr, meal.id)
                                     }
                                     className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer"
-                                    title={
-                                      entry.mode === 'cook'
-                                        ? 'Marcar como cocinada, retirar de lista de compra y guardar sobras'
-                                        : 'Descontar raciones consumidas de la nevera'
-                                    }
                                   >
                                     <Check className="w-3.5 h-3.5" /> Hecho
                                   </button>
@@ -715,17 +798,11 @@ export default function WeekendPlanner({
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleToggleCompleted(
-                                        slotKey,
-                                        entry.uid,
-                                        day.dateStr,
-                                        meal.id
-                                      )
+                                      handleToggleCompleted(slotKey, entry.uid, day.dateStr, meal.id)
                                     }
                                     className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 font-semibold hover:bg-emerald-200 cursor-pointer"
-                                    title="Deshacer y devolver raciones"
                                   >
-                                    <Undo2 className="w-3 h-3" /> Aplicado
+                                    <Undo2 className="w-3 h-3" /> Guardado
                                   </button>
                                 )}
                               </div>
@@ -739,24 +816,25 @@ export default function WeekendPlanner({
                               autoFocus
                               value=""
                               onChange={(e) => addDishToSlot(slotKey, e.target.value)}
-                              className="flex-1 rounded-lg border border-emerald-400 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                              className="flex-1 rounded-lg border border-emerald-400 bg-emerald-50/30 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             >
                               <option value="">-- Seleccionar plato adicional --</option>
-                              {safeRecipes.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.titulo}
-                                  {(r.raciones_disponibles || 0) > 0
-                                    ? ` (${r.raciones_disponibles} en nevera)`
-                                    : ''}
-                                </option>
-                              ))}
+                              {safeRecipes.map((r) => {
+                                const free = getFreeTuppersForRecipe(r.id);
+                                return (
+                                  <option key={r.id} value={r.id}>
+                                    {r.titulo}
+                                    {free > 0 ? ` (${free} en nevera)` : ''}
+                                  </option>
+                                );
+                              })}
                             </select>
                             <button
                               type="button"
                               onClick={() => setAddingToSlot(null)}
-                              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs text-stone-500 hover:text-stone-800 cursor-pointer"
                             >
-                              <X className="w-4 h-4" />
+                              Cancelar
                             </button>
                           </div>
                         )}
@@ -770,7 +848,7 @@ export default function WeekendPlanner({
         </div>
       </div>
 
-      {/* Columna derecha: Lista de la compra inteligente */}
+      {/* Columna derecha: Lista de la compra automática */}
       <div className="lg:col-span-5">
         <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4 sticky top-20">
           <div className="flex items-center justify-between border-b border-stone-100 pb-3">
@@ -778,18 +856,29 @@ export default function WeekendPlanner({
               <ShoppingCart className="w-5 h-5 text-emerald-600" />
               <h2 className="font-bold text-lg text-stone-800">Lista de la compra</h2>
             </div>
+
+            {hasAnyChecked && (
+              <button
+                type="button"
+                onClick={handleClearChecked}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg border border-stone-200 text-xs text-stone-500 hover:text-stone-800 cursor-pointer"
+                title="Desmarcar todos los tachados"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Limpiar tachados
+              </button>
+            )}
           </div>
 
           {!hasItemsToBuy && coveredByPantry.length === 0 ? (
             <p className="text-sm text-stone-400 py-8 text-center">
-              Asigna recetas pendientes en modo <strong>Cocinar</strong> o marca básicos como
-              agotados en <strong>Despensa</strong>.
+              Asigna recetas en modo <strong>Cocinar</strong> o marca básicos como agotados en{' '}
+              <strong>Despensa</strong>.
             </p>
           ) : (
             <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
               {!hasItemsToBuy && (
-                <p className="text-xs text-emerald-700 bg-emerald-50 p-3 rounded-lg">
-                  ¡Todo cubierto! Los ingredientes necesarios ya los tienes en tu despensa.
+                <p className="text-xs text-emerald-700 bg-emerald-50 rounded-lg p-3 text-center font-medium">
+                  ¡Todo cubierto por tu despensa! No necesitas comprar nada.
                 </p>
               )}
 
@@ -798,14 +887,14 @@ export default function WeekendPlanner({
                   <h3 className="text-xs font-bold uppercase tracking-wider text-stone-400">
                     {category}
                   </h3>
-                  <ul className="space-y-1.5">
+                  <ul className="space-y-1">
                     {items.map((item) => {
                       const isChecked = !!checkedItems[item.key];
                       return (
                         <li
                           key={item.key}
                           onClick={() => handleToggleCheck(item)}
-                          className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border text-sm cursor-pointer transition-colors ${
+                          className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-sm cursor-pointer transition-colors ${
                             isChecked
                               ? 'bg-stone-50 border-stone-100 text-stone-400 line-through'
                               : 'bg-white border-stone-200 text-stone-800 hover:bg-stone-50'
@@ -821,25 +910,20 @@ export default function WeekendPlanner({
                             >
                               {isChecked && <Check className="w-3 h-3" />}
                             </span>
-                            <div className="truncate">
-                              <span className="capitalize font-medium">{item.nombre}</span>
-                              {item.pantryStatus && (
-                                <span
-                                  className={`ml-2 text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
-                                    item.pantryStatus === PANTRY_STATES.AGOTADO
-                                      ? 'bg-red-100 text-red-700'
-                                      : 'bg-amber-100 text-amber-800'
-                                  }`}
-                                >
-                                  {item.pantryStatus === PANTRY_STATES.AGOTADO
-                                    ? 'Agotado'
-                                    : 'Queda poco'}
-                                </span>
-                              )}
-                            </div>
+                            <span className="capitalize truncate">{item.nombre}</span>
+                            {item.pantryStatus === PANTRY_STATES.AGOTADO && (
+                              <span className="flex-shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                                Agotado
+                              </span>
+                            )}
+                            {item.pantryStatus === PANTRY_STATES.POCO && (
+                              <span className="flex-shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                Queda poco
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-2 flex-shrink-0">
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
                             <span className="font-semibold text-xs text-stone-500">
                               {item.unidad === 'reponer'
                                 ? 'Reponer'
@@ -848,14 +932,14 @@ export default function WeekendPlanner({
                                 : `${formatQty(item.cantidad)} ${item.unidad}`}
                             </span>
 
-                            {!item.inPantry && !isChecked && (
+                            {item.fromRecipe && !item.inPantry && !isChecked && (
                               <button
                                 type="button"
                                 onClick={(e) => handleMoveToPantry(e, item)}
                                 className="p-1 rounded text-stone-400 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                                title="Tengo en casa (guardar en Despensa como básico habitual)"
+                                title='Guardar como básico en Despensa ("Tengo")'
                               >
-                                <PackagePlus className="w-4 h-4" />
+                                <PackagePlus className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
@@ -866,7 +950,6 @@ export default function WeekendPlanner({
                 </div>
               ))}
 
-              {/* Desplegable con ingredientes omitidos porque ya están en Despensa */}
               {coveredByPantry.length > 0 && (
                 <div className="pt-3 border-t border-stone-100">
                   <button

@@ -1,4 +1,5 @@
 {
+  "// ARCHIVO": "public/manifest.json",
   "name": "Mi Recetario",
   "short_name": "Recetario",
   "start_url": "./",

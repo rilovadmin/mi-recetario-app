@@ -1,3 +1,5 @@
+// ARCHIVO: src/services/historyService.js
+
 import { storageService } from './storageService';
 
 const HISTORY_KEY = 'recetario_history_v1';
@@ -24,7 +26,7 @@ export function toLocalDateString(date = new Date()) {
 
 export function getSaturdayCycleStart(date = new Date()) {
   const localMidnight = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const dayOfWeek = localMidnight.getDay(); // 0=Dom ... 6=Sab
+  const dayOfWeek = localMidnight.getDay();
   const daysSinceSaturday = (dayOfWeek + 1) % 7;
   localMidnight.setDate(localMidnight.getDate() - daysSinceSaturday);
   return toLocalDateString(localMidnight);
@@ -49,15 +51,14 @@ export const historyService = {
   getAll() {
     try {
       const raw = localStorage.getItem(HISTORY_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
     }
   },
 
   saveAll(entries) {
-    const sorted = [...entries].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    const sorted = [...entries].sort((a, b) => b.fecha.localeCompare(a.fecha));
     localStorage.setItem(HISTORY_KEY, JSON.stringify(sorted));
     return sorted;
   },

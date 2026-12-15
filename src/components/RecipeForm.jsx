@@ -1,3 +1,5 @@
+// ARCHIVO: src/components/RecipeForm.jsx
+
 import { useState } from 'react';
 import { Plus, Trash2, ArrowLeft } from 'lucide-react';
 import { createEmptyRecipe } from '../models/recipeModel';

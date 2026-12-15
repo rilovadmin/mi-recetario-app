@@ -1,3 +1,5 @@
+// ARCHIVO: src/components/RecipeDetail.jsx
+
 import { useState, useEffect } from 'react';
 import {
   ArrowLeft, Clock, Users, Edit2, Trash2,
