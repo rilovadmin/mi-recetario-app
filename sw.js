@@ -1,3 +1,5 @@
+// ARCHIVO: public/sw.js
+
 const CACHE_NAME = 'mi-recetario-v2';
 const PRECACHE_URLS = ['./', './index.html', './manifest.json'];
 
@@ -26,7 +28,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.hostname === 'api.github.com') return;
 
-  // Navegación HTML: red primero y respaldo en caché
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -40,7 +41,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Archivos estáticos (JS, CSS, iconos): caché primero y actualización en segundo plano
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.match(request).then((cached) => {
